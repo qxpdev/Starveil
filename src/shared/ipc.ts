@@ -13,6 +13,7 @@ export const IPC = {
   cacheOpenDirectory: 'cache:open-directory',
   appRestart: 'app:restart',
   emoticonCatalogGet: 'emoticons:get',
+  fansMedalCatalogGet: 'fans-medals:get',
   emoticonCatalogPush: 'emoticons:push',
   overlayPushDanmaku: 'danmaku:push',
   overlayClearDanmaku: 'danmaku:clear',
@@ -24,7 +25,10 @@ export const IPC = {
   giftCatalogGet: 'gifts:get-status',
   giftCatalogRefresh: 'gifts:refresh',
   giftPriceSet: 'gifts:set-price',
+  interactionsGet: 'interactions:get',
+  interactionsPush: 'interactions:push',
   statisticsQuery: 'statistics:query',
+  statisticsClear: 'statistics:clear',
   statisticsExport: 'statistics:export',
   statisticsChats: 'statistics:chats',
   settingsSection: 'settings:section',
@@ -32,6 +36,8 @@ export const IPC = {
   douyuReconnect: 'douyu:reconnect',
   windowOpenSettings: 'window:open-settings',
   windowOpenHome: 'window:open-home',
+  mainPageReady: 'window:page-ready',
+  mainPageShown: 'window:page-shown',
   windowClose: 'window:close',
   windowMinimize: 'window:minimize',
   windowToggleMaximize: 'window:toggle-maximize',
@@ -44,6 +50,7 @@ export const IPC = {
   appGetVersion: 'app:get-version',
   /** 检测 GitHub Release 是否有新版本（主进程缓存 + 限频） */
   appCheckUpdate: 'app:check-update',
+  appGetUpdate: 'app:get-update',
   /** 主进程校验后打开外链（更新下载等） */
   appOpenExternal: 'app:open-external',
   /** 后台检测完成后推送给主界面 */

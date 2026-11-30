@@ -1,9 +1,10 @@
 import { parseDouyuFields } from './protocol'
 export { parseDouyuFields } from './protocol'
 import { HighEnergyReader, parseHighEnergyEvent } from './highEnergy'
+import { diamondGiftId } from './diamondFans'
 import WebSocket from 'ws'
 import { inflateSync } from 'node:zlib'
-import type { DouyuGiftKind, GiftCatalogType } from '../shared/types'
+import type { DouyuGiftKind, FansMedalIdentity, GiftCatalogType } from '../shared/types'
 
 const MSG_TYPE_SEND = 689
 
@@ -59,6 +60,7 @@ export interface ChatMessage {
   fansName?: string
   /** 斗鱼 `bl` 字段：粉丝牌等级 */
   fansLevel?: string
+  fansMedal?: FansMedalIdentity
   isDiamond?: boolean
   isNoble?: boolean
   nobleLevel?: number
@@ -89,6 +91,12 @@ export interface GiftMessage {
   nick: string
   giftName: string
   giftCount?: number
+  /** dfobc/dfrbc 的 mn；开通月数与礼物数量分开保存。 */
+  giftSubscriptionMonths?: number
+  giftSubscriptionAction?: 'open' | 'renew'
+  giftRecipientName?: string
+  giftRecipientAvatar?: string
+  giftRecipientRoomId?: string
   giftHits?: number
   giftEffectId?: string
   giftBannerId?: string
@@ -107,6 +115,7 @@ export interface GiftMessage {
   level?: string
   fansName?: string
   fansLevel?: string
+  fansMedal?: FansMedalIdentity
   isDiamond?: boolean
   isNoble?: boolean
   nobleLevel?: number
@@ -144,6 +153,36 @@ function fieldFlag(value: string): boolean {
   return v !== '' && v !== '0' && v !== 'false' && v !== 'no'
 }
 
+function readFansMedal(msg: ChatMessage | GiftMessage, fields: Record<string, string>): void {
+  if (!msg.fansName || !msg.fansLevel) return
+  const isChatOrGift = fields.type === 'chatmsg' || fields.type === 'dgb'
+  const isRoomBroadcast = fields.type === 'blab' || fields.type === 'dfobc' || fields.type === 'dfrbc'
+  if (!isChatOrGift && !isRoomBroadcast) return
+
+  // chatmsg / dgb 的 rid 是发言房间，blab 和钻粉广播才用 rid 查找牌面。
+  const medal: FansMedalIdentity = {}
+  const idPattern = /^[1-9]\d*$/
+  const roomId = fieldValue(fields, isChatOrGift ? 'brid' : 'rid')
+  if (idPattern.test(roomId)) medal.roomId = roomId
+  if (isChatOrGift) {
+    const attributes = new Set<string>()
+    for (const entry of fieldValue(fields, 'nail').split('/')) {
+      const [id, room] = entry.split('_')
+      if (medal.roomId && room === medal.roomId && idPattern.test(id)) attributes.add(id)
+    }
+    for (const id of fieldValue(fields, 'ail').split('/')) {
+      if (idPattern.test(id)) attributes.add(id)
+    }
+    if (attributes.size) medal.attributeIds = [...attributes]
+    if (fields.type === 'chatmsg' && idPattern.test(fields.fid)) medal.clubId = fields.fid
+    if (idPattern.test(fields.diafid)) medal.diamondIconId = fields.diafid
+  }
+  if (!msg.isDiamond && fields.ipf === '1') medal.diamondProtected = true
+  const months = numericField(fields, 'dfgm')
+  if (months) medal.diamondMonths = months
+  if (Object.keys(medal).length) msg.fansMedal = medal
+}
+
 export function tryParseChat(fields: Record<string, string>): ChatMessage | null {
   if (fields.type !== 'chatmsg') return null
   const nick = fieldValue(fields, 'nn', 'nickname')
@@ -169,6 +208,7 @@ export function tryParseChat(fields: Record<string, string>): ChatMessage | null
   if (fansName) msg.fansName = fansName
   if (fansLevel) msg.fansLevel = fansLevel
   msg.isDiamond = fieldFlag(fieldValue(fields, 'diaf', 'isDiamond'))
+  readFansMedal(msg, fields)
   const nobleLevel = numericField(fields, 'nl', 'nobleLevel')
   if (nobleLevel !== undefined && nobleLevel > 0) msg.nobleLevel = Math.min(9, nobleLevel)
   msg.isNoble = Boolean(msg.nobleLevel) || fieldFlag(fieldValue(fields, 'nc', 'isNoble'))
@@ -187,14 +227,34 @@ function numericField(fields: Record<string, string>, ...keys: string[]): number
   return Math.min(1_000_000_000, Math.floor(n))
 }
 
+function diamondMonths(fields: Record<string, string>): number | undefined {
+  const raw = fieldValue(fields, 'mn')
+  const value = Number(raw)
+  return raw && Number.isSafeInteger(value) && value > 0 && value <= 1200 ? value : undefined
+}
+
+function diamondRoomId(fields: Record<string, string>): string {
+  const recipient = fieldValue(fields, 'rrid')
+  // rrid=0 表示没有单独的受赠房间；非法的非空 rrid 不能借发送房间归属。
+  const target = recipient && recipient !== '0' ? recipient : fieldValue(fields, 'rid')
+  return /^[1-9]\d{0,17}$/.test(target) ? target : ''
+}
+
+/** 礼物和钻粉必须明确属于本房间，不能把无归属的全站通知计为本房互动。 */
+export function giftTargetsRoom(gift: Pick<GiftMessage, 'type' | 'giftKind' | 'roomId'>, roomId: string): boolean {
+  if (!roomId) return false
+  if (gift.roomId) return gift.roomId === roomId
+  return gift.type !== 'dgb' && gift.giftKind !== 'diamond'
+}
+
 function giftNameForType(fields: Record<string, string>, type: string): string {
   const explicit = fieldValue(fields, 'gfn', 'giftName', 'giftname', 'gn')
   if (explicit) return explicit
   switch (type) {
     case 'dfobc':
-      return '开通钻粉'
+      return '开通钻粉' + (diamondMonths(fields) ? ` · ${diamondMonths(fields)}个月` : '')
     case 'dfrbc':
-      return '续费钻粉'
+      return '续费钻粉' + (diamondMonths(fields) ? ` · ${diamondMonths(fields)}个月` : '')
     case 'anbc':
       return `开通${nobleName(fieldValue(fields, 'nl'))}`
     case 'rnewbc':
@@ -238,7 +298,7 @@ export function tryParseGift(fields: Record<string, string>): GiftMessage | null
 
   const nick = fieldValue(fields, 'nn', 'nick', 'nickname', 'unk', 'userName', 'username')
   const giftName = giftNameForType(fields, type)
-  const flag = fieldValue(fields, 'gpf')
+  const flag = type === 'dgb' ? fieldValue(fields, 'gpf') : ''
   const giftCatalogType = flag === '1' ? 'prop' : flag === '0' ? 'gift' : undefined
   const primaryId = fieldValue(fields, giftCatalogType === 'prop' ? 'pid' : 'gfid')
   const secondaryId = giftCatalogType ? '' : fieldValue(fields, 'pid')
@@ -259,7 +319,8 @@ export function tryParseGift(fields: Record<string, string>): GiftMessage | null
   if (giftCatalogType) msg.giftCatalogType = giftCatalogType
   const sourceGiftId = fieldValue(fields, 'gfid')
   if (giftCatalogType === 'prop' && /^\d{1,18}$/.test(sourceGiftId) && sourceGiftId !== '0') msg.sourceGiftId = sourceGiftId
-  const messageId = fieldValue(fields, 'cid', 'bcid')
+  const chatId = fieldValue(fields, 'cid')
+  const messageId = chatId && chatId !== '0' ? chatId : fieldValue(fields, 'bcid')
   // 部分广播复用批次 ID；连击序号属于身份的一部分，不能把下一次赠送吃掉。
   if (messageId && messageId !== '0') {
     msg.messageId = [messageId, userId, giftCatalogType || '', giftId, fallbackGiftId, fields.hits || '', fields.gfcnt || ''].join(':')
@@ -279,15 +340,37 @@ export function tryParseGift(fields: Record<string, string>): GiftMessage | null
   const targetRoomId =
     type === 'anbc' || type === 'rnewbc'
       ? fieldValue(fields, 'drid')
-      : fieldValue(fields, 'rid')
+      : type === 'dfobc' || type === 'dfrbc'
+        ? diamondRoomId(fields)
+        : fieldValue(fields, 'rid')
   if (targetRoomId) msg.roomId = targetRoomId
+
+  if (msg.giftKind === 'diamond') {
+    const months = diamondMonths(fields)
+    const effectId = fieldValue(fields, 'eid')
+    msg.giftId = diamondGiftId(months)
+    msg.giftCatalogType = 'gift'
+    msg.giftCount = 1
+    msg.giftSubscriptionAction = type === 'dfrbc' ? 'renew' : 'open'
+    if (months) msg.giftSubscriptionMonths = months
+    const recipientName = fieldValue(fields, 'rnick')
+    const recipientAvatar = fieldValue(fields, 'ricon')
+    const recipientRoomId = fieldValue(fields, 'rrid')
+    if (recipientName) msg.giftRecipientName = recipientName
+    if (recipientAvatar) msg.giftRecipientAvatar = recipientAvatar
+    if (/^[1-9]\d{0,17}$/.test(recipientRoomId)) msg.giftRecipientRoomId = recipientRoomId
+    msg.giftEffectId = /^\d{1,18}$/.test(effectId) ? effectId : '0'
+    msg.giftBannerId = msg.giftId
+    if (messageId && messageId !== '0') msg.messageId = [type, messageId, userId, targetRoomId, months ?? fieldValue(fields, 'mn')].join(':')
+    delete msg.fallbackGiftId
+  }
 
   const giftImage = fieldValue(fields, 'gpic', 'giftpic', 'giftImage')
   if (giftImage) msg.giftImage = giftImage
-  const avatar = fieldValue(fields, 'ic', 'avatar')
+  const avatar = fieldValue(fields, 'ic', 'avatar', 'icon', 'uic')
   const level = fieldValue(fields, 'level', 'lv')
-  const fansName = fieldValue(fields, 'bnn', 'fansName')
-  const fansLevel = fieldValue(fields, 'bl', 'fansLevel')
+  const fansName = fieldValue(fields, 'bnn', 'fansName', 'bn')
+  const fansLevel = fieldValue(fields, 'bl', 'fansLevel', 'fl')
   if (avatar) msg.avatar = avatar
   if (level) msg.level = level
   if (fansName) msg.fansName = fansName
@@ -296,6 +379,7 @@ export function tryParseGift(fields: Record<string, string>): GiftMessage | null
     type === 'dfobc' ||
     type === 'dfrbc' ||
     fieldFlag(fieldValue(fields, 'diaf', 'isDiamond'))
+  readFansMedal(msg, fields)
   const nobleLevel = numericField(fields, 'nl', 'nobleLevel')
   if (nobleLevel !== undefined && nobleLevel > 0) msg.nobleLevel = Math.min(9, nobleLevel)
   msg.isNoble = Boolean(msg.nobleLevel) || fieldFlag(fieldValue(fields, 'nc', 'isNoble'))
@@ -335,13 +419,6 @@ export function tryParseRoomData(fields: Record<string, string>): RoomDataMessag
     ...(roomId ? { roomId } : {}),
     nobleCount
   }
-}
-
-/** 兼容单个原始文本块（含 type@=…/ 字段）。 */
-export function tryParseGiftChunk(raw: string): GiftMessage | null {
-  const t = raw.replace(/^\uFEFF/, '').replace(/\0+$/, '')
-  if (!/(?:^|\/)type@=[^/]+(?:\/|$)/i.test(t)) return null
-  return tryParseGift(parseDouyuFields(t))
 }
 
 export function parseLoginRes(

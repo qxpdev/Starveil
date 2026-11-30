@@ -20,6 +20,16 @@ git remote -v
 
 正式版本发布在当前仓库的 Releases 中；只上传源码或创建发布草稿时，软件不会发现新的正式版本。
 
+### 客户端更新
+
+Starveil 仓库公开后，客户端直接使用不携带令牌的 GitHub Release API。设置中不再提供更新来源输入框；升级时移除旧配置里的自定义地址。不要把维护者的 GitHub 令牌写进客户端。
+
+在本仓库发布正式 Release 后，旧版客户端即可发现比当前版本更高的版本。仅上传源码或创建草稿不会触发提醒。仓库重命名或迁移时，由维护者修改项目仓库元数据并重新构建。
+
+Release 标签使用 `v1.11.0` 这样的三段正式版本，附件包括 Windows x64 EXE、ZIP、各自的 SHA-256 与许可声明。客户端忽略草稿和预发布，优先打开该仓库的 Windows x64 EXE。源码上传、仓库可见性调整和发布新版本是独立操作，单独运行本地构建不会执行这些操作。
+
+自动检查默认启动 5 秒后执行，运行期间每 6 小时检查，可改为每 1 或 24 小时。程序使用系统代理；请求超时为 15 秒。通知仅提醒与提供下载入口，便携程序仍由用户退出旧版后运行新版完成升级。
+
 建议 GitHub About 描述：
 
 > A Douyu chat tool for Windows with transparent overlays, gifts, live stats and searchable chat history. 星幕：斗鱼弹幕工具。

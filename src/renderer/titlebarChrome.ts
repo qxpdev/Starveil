@@ -1,5 +1,7 @@
 import brandIcon from '../../resources/icon.svg?url'
 import type { WindowChromeState } from '../shared/types'
+import { hydrateIcons, icon } from './icons'
+import { installInterfaceMotion } from './interfaceMotion'
 
 /** 统一的 Windows 标题栏：最小化、最大化/还原、关闭，以及拖拽。 */
 
@@ -7,6 +9,15 @@ const DRAG_THRESHOLD_PX = 5
 
 export function bindTitlebarChrome(beforeClose?: () => Promise<boolean | void>): void {
   const api = window.settingsApi
+  installInterfaceMotion()
+  hydrateIcons()
+  // 桌面工具保留滚轮滚动，禁用 Chromium 中键按下时的四向自动滚动浮标。
+  document.addEventListener('mousedown', event => {
+    if (event.button === 1 && event.target instanceof Element && event.target.closest('.settings-layout, .home-layout')) event.preventDefault()
+  })
+  document.getElementById('winMin')?.replaceChildren(icon('minus'))
+  document.getElementById('winMax')?.replaceChildren(icon('square', 'maximize-glyph'), icon('copy', 'restore-glyph'))
+  document.getElementById('winClose')?.replaceChildren(icon('x'))
   for (const icon of document.querySelectorAll<HTMLImageElement>('[data-brand-icon]')) icon.src = brandIcon
   if (!api?.windowDragStart || !api.windowDragMove || !api.windowDragEnd) return
 

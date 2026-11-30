@@ -1,3 +1,5 @@
+import { icon } from './icons'
+
 /** 范围滑杆与精确数值共用同一条保存路径，输入未完成时不抢写焦点。 */
 export function installRangeControls(): { sync: () => void } {
   const bindings = [...document.querySelectorAll<HTMLInputElement>('input[type="range"][data-config]')].map(range => {
@@ -5,7 +7,7 @@ export function installRangeControls(): { sync: () => void } {
     const previous = host.querySelector<HTMLElement>('.range-val')!
     const percent = range.dataset.format === 'percent'
     const multiplier = percent ? 100 : 1
-    const label = document.getElementById(range.getAttribute('aria-labelledby') || '')?.textContent || '数值'
+    const label = document.getElementById(range.getAttribute('aria-labelledby') || '')?.textContent || range.getAttribute('aria-label') || range.labels?.[0]?.textContent || '数值'
     const stepper = document.createElement('div')
     stepper.className = 'range-stepper'
     const number = document.createElement('input')
@@ -24,7 +26,7 @@ export function installRangeControls(): { sync: () => void } {
     }
     const buttons = [-1, 1].map(direction => {
       const button = document.createElement('button')
-      button.type = 'button'; button.textContent = direction < 0 ? '−' : '+'
+      button.type = 'button'; button.append(icon(direction < 0 ? 'minus' : 'plus'))
       button.setAttribute('aria-label', `${direction < 0 ? '减小' : '增大'}${label}`)
       button.addEventListener('click', () => {
         set((Number(range.value) + direction * Number(range.step)) * multiplier, true)

@@ -11,10 +11,11 @@ import {
   shell,
   dialog,
   session,
+  Notification,
   type Display,
   type NativeImage
 } from 'electron'
-import type { DanmakuPayload, OverlayStatsPayload, GiftCatalogStatus, GiftPricePatch, GiftBannerCatalog } from '../shared/types'
+import type { DanmakuPayload, OverlayStatsPayload, GiftCatalogStatus, GiftPricePatch, GiftBannerCatalog, GameplaySourceStatus, InteractionSnapshot } from '../shared/types'
 import type { DouyuStatusPayload } from '../shared/douyuStatus'
 import { IPC } from '../shared/ipc'
 import {
@@ -25,9 +26,10 @@ import {
   type OverlayDisplayListItem
 } from '../shared/config'
 import { normalizeRoomId } from '../shared/room'
-import { DouyuWsClient, type GiftMessage } from '../douyu/client'
+import { DouyuWsClient, giftTargetsRoom, type GiftMessage } from '../douyu/client'
 import {
   fetchDouyuGiftCatalog,
+  fetchFansMedalCatalog,
   isKnownFreeGiftName,
   resolveGiftMetadata,
   resolveDouyuRoomId,
@@ -51,6 +53,8 @@ import { HTTP_CACHE_BYTES } from './cacheFiles'
 import { EmoticonService } from './emoticonService'
 import { formatBytes, type CacheClearResult } from '../shared/storage'
 import { SessionStats } from './sessionStats'
+import { TodayStats } from './todayStats'
+import { InteractionStore } from './interactionStore'
 import { StatisticsStore } from './statisticsStore'
 import { chatExclusionReason } from '../shared/chatPolicy'
 import { localDateKey, type StatisticsQuery, type StatisticsExportResult, type ChatHistoryQuery } from '../shared/statistics'
@@ -68,8 +72,13 @@ import {
   checkForUpdates,
   getCachedUpdateResult,
   isAllowedExternalUrl,
+  pushUpdateToHome,
   scheduleUpdateChecks
 } from './updateService'
+import { shouldNotifyUpdate } from '../shared/updateCheck'
+import { MainPages } from './mainPages'
+
+let mainPages: MainPages | null = null
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 registerGiftMediaScheme()
@@ -97,6 +106,7 @@ let dragSession: {
 function registerChromeWindow(win: BrowserWindow): void {
   const publish = (): void => {
     if (!win.isDestroyed()) win.webContents.send(IPC.windowStatePush, { maximized: win.isMaximized() })
+    if (win === homeWin) mainPages?.sendSettings(IPC.windowStatePush, { maximized: win.isMaximized() })
   }
   win.on('maximize', publish)
   win.on('unmaximize', publish)
@@ -133,11 +143,11 @@ let tray: Tray | null = null
 /** 为 true 时允许主窗口 close 真正销毁（否则 close 仅隐藏，会拦截 app.quit） */
 let isAppQuitting = false
 let douyu: DouyuWsClient | null = null
-let simulateTimer: ReturnType<typeof setInterval> | null = null
 let roomInfoTimer: ReturnType<typeof setInterval> | null = null
 let roomInfoGeneration = 0
 let roomGiftCatalog = new Map<string, DouyuGiftMeta>()
 let roomGiftBanners: GiftBannerCatalog = {}
+let gameplaySources: GameplaySourceStatus[] = []
 let effectiveGiftCatalog = new Map<string, DouyuGiftMeta>()
 const requestedGiftIds = new Set<string>()
 const requestedPropIds = new Set<string>()
@@ -154,7 +164,7 @@ let iconSyncGeneration = 0
 let currentConfig: AppConfig = { ...DEFAULT_CONFIG }
 let lastDouyuStatus: DouyuStatusPayload = {
   state: 'idle',
-  detail: '在主界面输入房间号并点「开启飘屏」'
+  detail: '在主界面输入房间号并点「开启桌面弹幕」'
 }
 const EMPTY_OVERLAY_STATS: OverlayStatsPayload = {
   noble: null,
@@ -165,9 +175,14 @@ const EMPTY_OVERLAY_STATS: OverlayStatsPayload = {
 }
 let lastOverlayStats: OverlayStatsPayload = { ...EMPTY_OVERLAY_STATS }
 const sessionStats = new SessionStats()
+let todayRoomId = ''
+const todayStats = new TodayStats(() => Date.now(), (roomId, date) =>
+  statisticsLoaded ? statisticsStore.dayState(roomId, date) : undefined)
+let statsDayTimer: ReturnType<typeof setInterval> | null = null
+let lastStatsDate = localDateKey()
+const interactionStore = new InteractionStore()
 let statsPublishTimer: ReturnType<typeof setTimeout> | null = null
 let lastCatalogRefreshAt = 0
-let simulateTick = 0
 
 let fullscreenDisplayId: number | null = null
 let stopDesktopState: (() => void) | null = null
@@ -180,7 +195,11 @@ let cacheManager: CacheManager
 let emoticonService: EmoticonService
 let cacheDialogOpen = false
 let statisticsStore: StatisticsStore
+let statisticsReady: Promise<void> = Promise.resolve()
+let statisticsLoaded = false
 let exportingStatistics = false
+let clearingStatistics = false
+const historyReads = new Set<Promise<unknown>>()
 let instanceGuard: InstanceGuard | null = null
 
 function saveBackgroundConfig(next: AppConfig): boolean {
@@ -197,7 +216,7 @@ function saveBackgroundConfig(next: AppConfig): boolean {
 
 function broadcastConfig(): void {
   overlayWin?.webContents.send(IPC.overlayPushConfig, appearancePreview.config(currentConfig))
-  homeWin?.webContents.send(IPC.overlayPushConfig, currentConfig)
+  mainPages?.broadcast(IPC.overlayPushConfig, currentConfig)
 }
 
 function resetAppearancePreview(): void {
@@ -228,9 +247,22 @@ function publishSessionStats(): void {
   // 高峰期合并 IPC 通知，但每条接收事件仍逐一记账。
   statsPublishTimer = setTimeout(() => {
     statsPublishTimer = null
-    sendOverlayStats(sessionStats.snapshot())
+    sendOverlayStats(selectedStats())
     broadcastGiftCatalogStatus()
+    if (homeWin && !homeWin.isDestroyed()) homeWin.webContents.send(IPC.interactionsPush, getInteractionSnapshot())
   }, 100)
+}
+
+function selectedStats(): OverlayStatsPayload {
+  const session = sessionStats.snapshot()
+  if (currentConfig.statsScope === 'session') return { ...session, scope: 'session', roomId: todayRoomId }
+  if (!statisticsLoaded) return { ...EMPTY_OVERLAY_STATS, scope: 'today', date: localDateKey(), roomId: todayRoomId }
+  return todayStats.snapshot(todayRoomId, session.noble)
+}
+
+function getInteractionSnapshot(): InteractionSnapshot {
+  interactionStore.configure(currentConfig.giftFold, { mode: currentConfig.giftComboMode, fallbackMs: currentConfig.giftComboWindowSec * 1000 })
+  return interactionStore.snapshot(selectedStats())
 }
 
 function getGiftCatalogStatus(): GiftCatalogStatus {
@@ -240,28 +272,25 @@ function getGiftCatalogStatus(): GiftCatalogStatus {
     count: items.length, pricedCount: items.filter(item => item.isFree || item.priceYuan != null).length,
     manualCount: [...effectiveGiftCatalog.values()].filter(item => item.priceSource === 'manual').length,
     pendingCount: sessionStats.snapshot().unknownGiftCount || 0,
-    updatedAt: catalogUpdatedAt, detail: catalogDetail,
-    pricing: listGiftPricing(effectiveGiftCatalog, currentConfig.manualGiftPrices,
-      currentConfig.simulateDanmaku ? [] : sessionStats.getGiftBuckets())
+    updatedAt: catalogUpdatedAt, detail: catalogDetail, gameplaySources,
+    pricing: listGiftPricing(effectiveGiftCatalog, currentConfig.manualGiftPrices, sessionStats.getGiftBuckets())
   }
 }
 
 function syncEffectiveGiftCatalog(): void {
   effectiveGiftCatalog = withManualGiftPrices(roomGiftCatalog, currentConfig.manualGiftPrices)
   statisticsStore?.updatePricing(roomGiftCatalog, currentConfig.manualGiftPrices)
-  if (!currentConfig.simulateDanmaku) {
-    sessionStats.updateCatalog(effectiveGiftCatalog, true)
-    overlayWin?.webContents.send(IPC.overlayGiftCatalog, [...effectiveGiftCatalog.values()], roomGiftBanners)
-    publishSessionStats()
-  }
+  sessionStats.updateCatalog(effectiveGiftCatalog, true)
+  todayStats.updateCatalog(effectiveGiftCatalog, todayRoomId)
+  interactionStore.updateCatalog(effectiveGiftCatalog)
+  overlayWin?.webContents.send(IPC.overlayGiftCatalog, [...effectiveGiftCatalog.values()], roomGiftBanners)
+  publishSessionStats()
   broadcastGiftCatalogStatus()
 }
 
 function broadcastGiftCatalogStatus(): void {
   const status = getGiftCatalogStatus()
-  for (const win of [homeWin]) {
-    if (win && !win.isDestroyed()) win.webContents.send(IPC.giftCatalogStatus, status)
-  }
+  mainPages?.broadcast(IPC.giftCatalogStatus, status)
 }
 
 function stopRoomInfo(): void {
@@ -280,6 +309,7 @@ function stopRoomInfo(): void {
   catalogState = 'idle'
   catalogUpdatedAt = null
   catalogDetail = ''
+  gameplaySources = []
   broadcastGiftCatalogStatus()
 }
 
@@ -306,6 +336,7 @@ function refreshActiveRoomInfoCatalog(): Promise<void> {
       if (!catalog.gifts.size) throw new Error('未获取到礼物目录，稍后会自动重试')
       roomInfoResolvedId = catalog.roomId || inputId
       if (catalog.banners) roomGiftBanners = catalog.banners
+      gameplaySources = catalog.gameplaySources || []
       for (const [id, meta] of catalog.gifts) {
         const previous = roomGiftCatalog.get(id)
         if (meta.priceYuan == null && !meta.isFree && !meta.isLottery && previous?.priceYuan != null) continue
@@ -319,7 +350,7 @@ function refreshActiveRoomInfoCatalog(): Promise<void> {
       syncEffectiveGiftCatalog()
       catalogState = 'ready'
       catalogUpdatedAt = Date.now()
-      catalogDetail = '普通礼物与奖励道具分别查价，新 ID 自动补查；抽奖按开出的奖励统计'
+      catalogDetail = '礼物资料已更新。玩法投入单独记录，礼物金额按实际收到的奖励累计。'
     } catch (error) {
       if (generation !== roomInfoGeneration) return
       catalogState = 'error'
@@ -353,7 +384,9 @@ async function startRoomInfo(roomId: string): Promise<string | null> {
   void refreshActiveRoomInfoCatalog()
   roomInfoTimer = setInterval(() => {
     refreshEmoticons()
-    if (catalogState === 'error' || requestedGiftIds.size || requestedPropIds.size || sessionStats.snapshot().unknownGiftCount || Date.now() - lastCatalogRefreshAt >= 60 * 60 * 1000) {
+    // 部分来源失败也重试，避免普通价格已就绪就停止补齐玩法分类。
+    // 即使没有未知 ID，也定期更新：活动可能沿用旧 ID 改变分类。
+    if (catalogState === 'error' || gameplaySources.some(source => source.state === 'error') || requestedGiftIds.size || requestedPropIds.size || sessionStats.snapshot().unknownGiftCount || Date.now() - lastCatalogRefreshAt >= 5 * 60 * 1000) {
       void refreshRoomInfoForUnknownGift()
     }
   }, 60_000)
@@ -421,15 +454,14 @@ function applyOverlayTopmost(): void {
 function applyOverlayWindowState(previous?: AppConfig): void {
   if (isAppQuitting || !overlayWin || overlayWin.isDestroyed()) return
   // 整体不透明度交给渲染层合成，避免 SetLayeredWindowAttributes 导致透明 HWND 闪烁。
-  const edge = currentConfig.danmakuScrollDirection === 'edge'
   const modeChanged = previous?.danmakuScrollDirection !== currentConfig.danmakuScrollDirection
-  const clickThrough = edge || currentConfig.clickThrough !== false
+  const clickThrough = currentConfig.clickThrough !== false
   // 穿透开启时完全交给下层窗口；关闭后恢复焦点和原生 resize hit-test，
   // 用户可以直接把鼠标移到飘屏窗口边缘调整大小。
   if (!previous || modeChanged || previous.clickThrough !== currentConfig.clickThrough) {
     overlayWin.setIgnoreMouseEvents(clickThrough, { forward: false })
     overlayWin.setFocusable(!clickThrough)
-    overlayWin.setResizable(!edge)
+    overlayWin.setResizable(!clickThrough)
   }
   if (!previous || modeChanged || previous.clickThrough !== currentConfig.clickThrough ||
       previous.overlayAlwaysOnTop !== currentConfig.overlayAlwaysOnTop ||
@@ -442,12 +474,14 @@ function overlayWorkArea(display: Display): Electron.Rectangle {
 }
 
 function resolvedOverlayBounds(cfg: AppConfig, display: Display): Electron.Rectangle {
-  if (cfg.danmakuScrollDirection === 'edge') return edgeOverlayBounds(overlayWorkArea(display), cfg.edgeWidth, cfg.edgeSide)
-  const manual = cfg.overlayManualBounds
+  const edge = cfg.danmakuScrollDirection === 'edge'
+  const manual = edge
+    ? cfg.edgeWidth !== currentConfig.edgeWidth ? null : cfg.edgeManualBounds
+    : cfg.overlayManualBounds
   if (manual && manual.displayId === String(display.id)) {
     return remapOverlayBounds(manual, manual.workArea, overlayWorkArea(display))
   }
-  return defaultOverlayBounds(overlayWorkArea(display))
+  return edge ? edgeOverlayBounds(overlayWorkArea(display), cfg.edgeWidth, cfg.edgeSide) : defaultOverlayBounds(overlayWorkArea(display))
 }
 
 /** 按配置解析飘屏所在显示器；指定 id 缺失时回退主显示器（配置仍保留，插回后可恢复） */
@@ -534,7 +568,6 @@ function sameBounds(a: Electron.Rectangle, b: Electron.Rectangle): boolean {
  * 目标显示器工作区内，并保存绝对边界供下次启动恢复。
  */
 function rememberManualOverlayBounds(): void {
-  if (currentConfig.danmakuScrollDirection === 'edge') return
   if (!overlayWin || overlayWin.isDestroyed() || applyingOverlayBounds) return
   const display = resolveOverlayDisplay(currentConfig)
   const current = overlayWin.getBounds()
@@ -548,7 +581,8 @@ function rememberManualOverlayBounds(): void {
     displayId: String(display.id),
     workArea: { ...overlayWorkArea(display) }
   }
-  const previousManual = currentConfig.overlayManualBounds
+  const key = currentConfig.danmakuScrollDirection === 'edge' ? 'edgeManualBounds' : 'overlayManualBounds'
+  const previousManual = currentConfig[key]
   if (
     !previousManual ||
     previousManual.x !== manualBounds.x ||
@@ -559,7 +593,7 @@ function rememberManualOverlayBounds(): void {
   ) {
     const next = mergeConfig({
       ...currentConfig,
-      overlayManualBounds: manualBounds
+      [key]: manualBounds
     })
     if (saveBackgroundConfig(next)) broadcastConfig()
   }
@@ -574,7 +608,6 @@ function scheduleRememberManualOverlayBounds(): void {
 }
 
 function handleOverlayBoundsChanged(): void {
-  if (currentConfig.danmakuScrollDirection === 'edge') return
   if (!overlayWin || overlayWin.isDestroyed() || applyingOverlayBounds) return
   const display = resolveOverlayDisplay(currentConfig)
   const current = overlayWin.getBounds()
@@ -589,7 +622,6 @@ function cancelOverlaySnap(): void {
 }
 
 function finishOverlayInteraction(): void {
-  if (currentConfig.danmakuScrollDirection === 'edge') { overlayNativeInteraction = false; return }
   if (!overlayNativeInteraction || !overlayWin || overlayWin.isDestroyed() || applyingOverlayBounds) return
   overlayNativeInteraction = false
   if (!currentConfig.overlayEdgeSnap) { scheduleRememberManualOverlayBounds(); return }
@@ -620,12 +652,14 @@ function applyOverlayVisibility(): void {
   } else {
     overlayWin.hide()
     stopDouyu()
-    stopSimulate()
     sendDouyuStatus({ state: 'idle', detail: '未连接' })
   }
 }
 
 function pushDanmaku(payload: DanmakuPayload): void {
+  payload = { ...payload, roomId: roomInfoResolvedId || normalizeRoomId(currentConfig.roomId) }
+  interactionStore.receive(payload, Date.now(), currentConfig.recordFreeGifts)
+  publishSessionStats()
   if (!currentConfig.overlayEnabled) return
   if (!overlayWin || overlayWin.isDestroyed()) return
   if (payload.kind === 'welcome' && !currentConfig.showWelcome) return
@@ -646,18 +680,11 @@ function stopDouyu(): void {
   douyu = null
 }
 
-function stopSimulate(): void {
-  if (simulateTimer) {
-    clearInterval(simulateTimer)
-    simulateTimer = null
-  }
-}
-
 async function startDouyu(): Promise<void> {
   stopDouyu()
   const rid = normalizeRoomId(currentConfig.roomId)
-  if (!rid || currentConfig.simulateDanmaku) {
-    if (currentConfig.overlayEnabled && !currentConfig.simulateDanmaku) {
+  if (!rid) {
+    if (currentConfig.overlayEnabled) {
       sendDouyuStatus({ state: 'idle', detail: '请先填写有效房间号' })
     }
     return
@@ -668,12 +695,14 @@ async function startDouyu(): Promise<void> {
   if (
     !connectionRoomId ||
     !currentConfig.overlayEnabled ||
-    currentConfig.simulateDanmaku ||
     normalizeRoomId(currentConfig.roomId) !== rid
   ) {
     return
   }
   sendDouyuStatus({ state: 'connecting', detail: `正在连接房间 ${rid} …` })
+  todayRoomId = connectionRoomId
+  todayStats.updateCatalog(effectiveGiftCatalog, todayRoomId)
+  publishSessionStats()
   const connectionGeneration = roomInfoGeneration
 
   douyu = new DouyuWsClient({
@@ -681,10 +710,11 @@ async function startDouyu(): Promise<void> {
     onChat: (msg) => {
       if (connectionGeneration !== roomInfoGeneration) return
       const exclusion = chatExclusionReason(msg, connectionRoomId, currentConfig.filterRobotDanmaku)
+      const accepted = exclusion ? sessionStats.recordExcluded(msg, exclusion) : sessionStats.recordChat(msg)
+      if (!exclusion && accepted) todayStats.recordChat(connectionRoomId, msg)
       if (currentConfig.dailyStatisticsEnabled) statisticsStore.recordChat(connectionRoomId, msg,
         currentConfig.filterRobotDanmaku, currentConfig.saveDanmakuHistory)
-      if (exclusion) { sessionStats.recordExcluded(msg, exclusion); return }
-      if (!sessionStats.recordChat(msg)) return
+      if (exclusion || !accepted) return
       publishSessionStats()
       pushDanmaku({
         ...(msg.userId ? { userId: msg.userId } : {}),
@@ -696,6 +726,7 @@ async function startDouyu(): Promise<void> {
         ...(msg.level ? { level: msg.level } : {}),
         ...(msg.fansName ? { fansName: msg.fansName } : {}),
         ...(msg.fansLevel ? { fansLevel: msg.fansLevel } : {}),
+        ...(msg.fansMedal ? { fansMedal: msg.fansMedal } : {}),
         ...(msg.isDiamond ? { isDiamond: true } : {}),
         ...(msg.isNoble ? { isNoble: true } : {}),
         ...(msg.nobleLevel !== undefined ? { nobleLevel: msg.nobleLevel } : {}),
@@ -707,14 +738,13 @@ async function startDouyu(): Promise<void> {
     onGift: (gift: GiftMessage) => {
       void (async (): Promise<void> => {
         if (connectionGeneration !== roomInfoGeneration) return
-        // 贵族和粉丝牌特殊广播只保留当前房间。
-        if (gift.roomId && gift.roomId !== connectionRoomId) return
+        if (!giftTargetsRoom(gift, connectionRoomId)) return
         if (gift.type === 'dgb') {
-          if (gift.roomId !== connectionRoomId) return
-          if (!sessionStats.recordGift(gift)) return
-          if (currentConfig.dailyStatisticsEnabled) statisticsStore.recordGift(connectionRoomId, gift)
+          if (!sessionStats.recordGift(gift, currentConfig.recordFreeGifts)) return
+          todayStats.recordGift(connectionRoomId, gift, currentConfig.recordFreeGifts)
+          if (currentConfig.dailyStatisticsEnabled) statisticsStore.recordGift(connectionRoomId, gift, currentConfig.recordFreeGifts)
           publishSessionStats()
-        }
+        } else if (!sessionStats.recordGiftNotification(gift)) return
 
         const resolveMeta = (): {
           giftId: string | undefined
@@ -746,7 +776,7 @@ async function startDouyu(): Promise<void> {
         }
 
         const giftMeta = resolved.meta
-        const giftName = giftMeta?.name || gift.giftName || '礼物'
+        const giftName = gift.giftKind === 'diamond' ? gift.giftName : giftMeta?.name || gift.giftName || '礼物'
         const isFreeGift =
           Boolean(giftMeta?.isFree) ||
           isKnownFreeGiftName(giftName) ||
@@ -755,15 +785,21 @@ async function startDouyu(): Promise<void> {
         // 展示价被误当成可提现金额。
         const effectiveGiftPrice = isFreeGift ? 0 : (giftMeta?.priceYuan ?? null)
         const giftKind = gift.type === 'dgb' ? (effectiveGiftPrice != null ? 'gift' : 'unknown') : gift.giftKind
-        // 粉丝牌升级走普通消息排版；只有 dgb 礼物参与消费统计。
+        // 开通/续费保留真实动作；官方标准价由目录补齐，不把未知实付加入消费统计。
         pushDanmaku({
           kind: giftKind === 'fans' ? 'fans' : 'gift',
           giftKind,
           ...(gift.userId ? { userId: gift.userId } : {}),
           nick: gift.nick || '观众',
-          text: giftKind === 'fans' ? giftName : '送出' + giftName,
+          text: giftKind === 'fans' || giftKind === 'diamond' || giftKind === 'noble' ? giftName : '送出' + giftName,
           giftName,
           ...(gift.giftCount !== undefined ? { giftCount: gift.giftCount } : {}),
+          ...(gift.giftSubscriptionMonths !== undefined ? { giftSubscriptionMonths: gift.giftSubscriptionMonths } : {}),
+          ...(gift.giftSubscriptionAction ? { giftSubscriptionAction: gift.giftSubscriptionAction } : {}),
+          ...(gift.giftRecipientName ? { giftRecipientName: gift.giftRecipientName } : {}),
+          ...(gift.giftRecipientAvatar ? { giftRecipientAvatar: gift.giftRecipientAvatar } : {}),
+          ...(gift.giftRecipientRoomId ? { giftRecipientRoomId: gift.giftRecipientRoomId,
+            giftForOtherRoom: gift.giftRecipientRoomId !== connectionRoomId } : {}),
           ...(gift.giftHits !== undefined ? { giftHits: gift.giftHits } : {}),
           ...(gift.giftEffectId ? { giftEffectId: gift.giftEffectId } : {}),
           ...(gift.giftBannerId ? { giftBannerId: gift.giftBannerId } : {}),
@@ -783,6 +819,7 @@ async function startDouyu(): Promise<void> {
           ...(gift.level ? { level: gift.level } : {}),
           ...(gift.fansName ? { fansName: gift.fansName } : {}),
           ...(gift.fansLevel ? { fansLevel: gift.fansLevel } : {}),
+          ...(gift.fansMedal ? { fansMedal: gift.fansMedal } : {}),
           ...(gift.isDiamond ? { isDiamond: true } : {}),
           ...(gift.isNoble ? { isNoble: true } : {}),
           ...(gift.nobleLevel !== undefined ? { nobleLevel: gift.nobleLevel } : {}),
@@ -846,113 +883,6 @@ async function startDouyu(): Promise<void> {
   douyu.start()
 }
 
-function startSimulate(): void {
-  stopSimulate()
-  if (!currentConfig.simulateDanmaku) return
-  sendDouyuStatus({ state: 'login-ok', detail: '模拟弹幕模式（未连接斗鱼）' })
-  sessionStats.setNoble(128)
-  publishSessionStats()
-  const profiles = [
-    {
-      userId: '10001',
-      nick: '测试用户',
-      level: '32',
-      fansName: '小淳粉丝',
-      fansLevel: '18',
-      isDiamond: true,
-      avatar: 'https://apic.douyucdn.cn/upload/avatar/002/48/83/16_avatar_big.jpg'
-    },
-    { userId: '10002', nick: '模拟弹幕', level: '68', fansName: '斗鱼观察员', fansLevel: '7' },
-    { userId: '10003', nick: '性能压测', level: '21', fansName: '飘屏体验官', fansLevel: '26' },
-    {
-      userId: '10004',
-      nick: 'Electron',
-      level: '75',
-      fansName: '开发者',
-      fansLevel: '39',
-      isNoble: true,
-      nobleLevel: 6
-    },
-    { userId: '10005', nick: 'Canvas', level: '11', fansName: '新朋友', fansLevel: '3' }
-  ]
-  const texts = [
-    '这是一条模拟弹幕',
-    '这是一条用于验证自动换行的长弹幕：头像固定在首行左侧，昵称、等级、粉丝牌和完整正文都必须在窗口宽度内自然换行，不能被省略。',
-    '飘屏测试中……',
-    '1234567890',
-    'Hello 斗鱼'
-  ]
-  const gifts = [
-    {
-      giftId: '20006',
-      giftName: '赞',
-      giftCount: 1,
-      giftHits: 1,
-      giftPrice: 0,
-      giftIsFree: true,
-      giftImage:
-        'https://gfs-op.douyucdn.cn/dygift/2018/11/29/c7b50fe3e472edeb9e21b1a3fc877321.png'
-    },
-    {
-      giftId: '24491',
-      giftName: '小心心',
-      giftCount: 3,
-      giftHits: 6,
-      giftPrice: 0.1,
-      giftImage:
-        'https://gfs-op.douyucdn.cn/dygift/2025/04/15/fb9293026dfdb3289befc454fa77c223.png'
-    },
-    {
-      giftId: '20005',
-      giftName: '超级火箭',
-      giftCount: 1,
-      giftHits: 12,
-      giftPrice: 2000,
-      giftImage:
-        'https://gfs-op.douyucdn.cn/dygift/2024/01/19/bc0a7bb6c8e0b083d1dd1e970943434a.png'
-    },
-    {
-      giftId: '20000',
-      giftName: '100鱼丸',
-      giftCount: 20,
-      giftHits: 20,
-      giftPrice: 0,
-      giftIsFree: true,
-      giftImage:
-        'https://gfs-op.douyucdn.cn/dygift/2018/12/18/72f59a35489207e7dd88618304a362b3.png'
-    }
-  ]
-  sessionStats.updateCatalog(new Map(gifts.map((gift) => [gift.giftId, {
-    id: gift.giftId, name: gift.giftName, image: gift.giftImage,
-    priceYuan: gift.giftPrice, isFree: gift.giftIsFree === true
-  }])))
-  simulateTimer = setInterval(() => {
-    simulateTick += 1
-    const profile = profiles[simulateTick % profiles.length]!
-    if (simulateTick % 10 === 0) {
-      pushDanmaku({ ...profile, kind: 'welcome', text: '进入直播间' })
-    } else if (simulateTick % 4 === 0) {
-      const gift = gifts[Math.floor(simulateTick / 4) % gifts.length]!
-      sessionStats.recordGift({ ...profile, ...gift, type: 'dgb', giftKind: 'gift', messageId: `sim:${simulateTick}` })
-      publishSessionStats()
-      pushDanmaku({
-        ...profile,
-        ...gift,
-        kind: 'gift',
-        giftKind: 'gift',
-        text: `送出${gift.giftName}`
-      })
-    } else {
-      sessionStats.recordChat({ userId: profile.userId, messageId: `sim:${simulateTick}` })
-      publishSessionStats()
-      pushDanmaku({
-        ...profile,
-        text: texts[simulateTick % texts.length]!
-      })
-    }
-  }, Math.max(200, currentConfig.simulateIntervalMs))
-}
-
 async function syncAppIcons(): Promise<void> {
   const gen = ++iconSyncGeneration
   const rid = normalizeRoomId(currentConfig.roomId)
@@ -961,7 +891,6 @@ async function syncAppIcons(): Promise<void> {
   const useRoomAvatar =
     currentConfig.overlayEnabled &&
     Boolean(rid) &&
-    !currentConfig.simulateDanmaku &&
     lastDouyuStatus.state === 'login-ok'
 
   // 房间头像只用于主面板，应用、任务栏和托盘始终使用星幕自己的图标。
@@ -989,24 +918,27 @@ async function syncAppIcons(): Promise<void> {
 function refreshSources(): void {
   if (!overlayInitialized || isAppQuitting) return
   stopDouyu()
-  stopSimulate()
   clearOverlayDanmaku()
   refreshEmoticons()
+  const inputRoom = normalizeRoomId(currentConfig.roomId)
+  todayRoomId = roomInfoInputId === inputRoom && roomInfoResolvedId ? roomInfoResolvedId : inputRoom
+  interactionStore.begin(inputRoom)
+  if (sessionStats.begin(`live:${inputRoom}`)) {
+    roomGiftCatalog = new Map()
+    roomGiftBanners = {}
+  }
   if (currentConfig.overlayEnabled) {
-    if (sessionStats.begin(currentConfig.simulateDanmaku ? 'simulate' : `live:${normalizeRoomId(currentConfig.roomId)}`)) {
-      roomGiftCatalog = new Map()
-    }
     syncEffectiveGiftCatalog()
   }
-  sendOverlayStats(sessionStats.snapshot())
+  sendOverlayStats(selectedStats())
+  publishSessionStats()
   if (!currentConfig.overlayEnabled) {
     sendDouyuStatus({ state: 'idle' })
     void syncAppIcons()
     return
   }
-  if (currentConfig.simulateDanmaku) {
-    startSimulate()
-    void syncAppIcons()
+  if (!statisticsLoaded) {
+    sendDouyuStatus({ state: 'connecting', detail: '正在恢复本地统计，完成后自动连接；现在可以调整设置。' })
     return
   }
   void startDouyu()
@@ -1017,8 +949,7 @@ function refreshSources(): void {
 function sourceConfigChanged(prev: AppConfig, next: AppConfig): boolean {
   return (
     prev.overlayEnabled !== next.overlayEnabled ||
-    prev.simulateDanmaku !== next.simulateDanmaku ||
-    (next.overlayEnabled && !next.simulateDanmaku && prev.roomId !== next.roomId)
+    prev.roomId !== next.roomId
   )
 }
 
@@ -1120,15 +1051,16 @@ function createOverlayWindow(): BrowserWindow {
 }
 
 function createHomeWindow(): BrowserWindow {
+  const area = screen.getPrimaryDisplay().workAreaSize
   const win = new BrowserWindow({
-    width: 880,
-    height: 650,
+    width: Math.min(1100, area.width),
+    height: Math.min(820, area.height),
     minWidth: 620,
     minHeight: 540,
     show: false,
     frame: false,
     transparent: false,
-    backgroundColor: '#f4f7f7',
+    backgroundColor: '#f6f8fa',
     maximizable: true,
     title: APP_DISPLAY_NAME,
     webPreferences: {
@@ -1141,6 +1073,11 @@ function createHomeWindow(): BrowserWindow {
   })
 
   registerChromeWindow(win)
+
+  mainPages = new MainPages(win, getPreloadPath(), contents => {
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    return devUrl ? contents.loadURL(`${devUrl}/settings.html`) : contents.loadFile(join(__dirname, '../renderer/settings.html'))
+  }, resetAppearancePreview)
 
   win.webContents.on('did-start-loading', resetAppearancePreview)
   win.webContents.on('render-process-gone', resetAppearancePreview)
@@ -1198,12 +1135,8 @@ function openHome(): void {
 
 function navigateMainPage(page: 'home' | 'settings', section?: string): void {
   if (!homeWin || homeWin.isDestroyed()) return
-  if (!homeWin.webContents.getURL().includes(`/${page}.html`)) {
-    const devUrl = process.env['ELECTRON_RENDERER_URL']
-    if (devUrl) void homeWin.loadURL(`${devUrl}/${page}.html${section ? `?section=${encodeURIComponent(section)}` : ''}`)
-    else void homeWin.loadFile(join(__dirname, `../renderer/${page}.html`), section ? { query: { section } } : {})
-  } else if (section) homeWin.webContents.send(IPC.settingsSection, section)
   openHome()
+  mainPages?.show(page, section)
 }
 
 function openSettings(section?: string): void {
@@ -1233,7 +1166,7 @@ function rebuildTrayMenu(): void {
         ] as const)
       : []),
     {
-      label: on ? '关闭飘屏（停止连接）' : '开启飘屏',
+      label: on ? '关闭桌面弹幕（停止连接）' : '开启桌面弹幕',
       click: () => {
         if (!saveBackgroundConfig(mergeConfig({ ...currentConfig, overlayEnabled: !currentConfig.overlayEnabled }))) return
         applyOverlayVisibility()
@@ -1271,9 +1204,13 @@ function createTray(): void {
   rebuildTrayMenu()
 }
 
+function windowForSender(sender: Electron.WebContents): BrowserWindow | null {
+  return mainPages?.owns(sender) ? homeWin : BrowserWindow.fromWebContents(sender)
+}
+
 function registerIpc(): void {
   const requireSettings = (event: Electron.IpcMainInvokeEvent): void => {
-    if (!homeWin || event.sender.id !== homeWin.webContents.id) throw new Error('请从设置页管理缓存位置。')
+    if (!homeWin || !mainPages?.owns(event.sender)) throw new Error('请从设置页管理缓存位置。')
   }
   const saveCacheDirectory = (directory: string): ReturnType<CachePaths['info']> => {
     const next = mergeConfig({ ...currentConfig, cacheDirectory: directory })
@@ -1304,12 +1241,13 @@ function registerIpc(): void {
     return true
   })
   ipcMain.handle(IPC.emoticonCatalogGet, () => emoticonService.snapshot())
+  ipcMain.handle(IPC.fansMedalCatalogGet, () => fetchFansMedalCatalog())
   ipcMain.handle(IPC.cacheInventory, event => {
-    if (!homeWin || event.sender.id !== homeWin.webContents.id) throw new Error('请从设置页查看存储。')
+    if (!homeWin || !mainPages?.owns(event.sender)) throw new Error('请从设置页查看存储。')
     return cacheManager.inventory()
   })
   ipcMain.handle(IPC.cacheClear, async (event): Promise<CacheClearResult> => {
-    if (!homeWin || event.sender.id !== homeWin.webContents.id) throw new Error('请从设置页清理缓存。')
+    if (!homeWin || !mainPages?.owns(event.sender)) throw new Error('请从设置页清理缓存。')
     if (cacheDialogOpen) throw new Error('缓存清理窗口已打开。')
     cacheDialogOpen = true
     try {
@@ -1333,16 +1271,40 @@ function registerIpc(): void {
     finishOverlayInitialization()
   })
   ipcMain.handle(IPC.appGetVersion, () => app.getVersion())
-  ipcMain.handle(IPC.statisticsQuery, (_e, query: StatisticsQuery) => statisticsStore.query(query))
-  ipcMain.handle(IPC.statisticsChats, (event, query: ChatHistoryQuery) => {
-    if (!homeWin || event.sender.id !== homeWin.webContents.id) throw new Error('请从主面板查询弹幕。')
-    return statisticsStore.chats.query(query)
+  ipcMain.handle(IPC.statisticsQuery, async (_e, query: StatisticsQuery) => {
+    await statisticsReady
+    return statisticsStore.query(query)
+  })
+  ipcMain.handle(IPC.statisticsChats, async (event, query: ChatHistoryQuery) => {
+    if (!homeWin || !mainPages?.owns(event.sender)) throw new Error('请从主面板查询弹幕。')
+    if (clearingStatistics) throw new Error('正在清除历史，请稍后查询。')
+    await statisticsReady
+    const reading = statisticsStore.chats.query(query)
+    historyReads.add(reading)
+    try { return await reading } finally { historyReads.delete(reading) }
+  })
+  ipcMain.handle(IPC.statisticsClear, async (event) => {
+    if (!homeWin || !mainPages?.owns(event.sender)) throw new Error('请从主面板清除历史。')
+    if (exportingStatistics || clearingStatistics) throw new Error('请等待当前历史操作完成。')
+    clearingStatistics = true
+    try {
+      const confirmation = await dialog.showMessageBox(homeWin, {
+        type: 'warning', title: '清除全部历史', message: '清除本机所有直播间的历史记录？',
+        detail: '将删除全部日期的统计、用户消费、已保存弹幕正文及其恢复备份，不受当前筛选影响。此操作无法撤销。\n已导出的 Excel、软件设置和当前直播的本次统计保留；之后收到的消息仍按记录开关保存。',
+        buttons: ['取消', '清除全部历史'], defaultId: 0, cancelId: 0, noLink: true
+      })
+      if (confirmation.response !== 1) return { canceled: true }
+      await statisticsReady
+      await Promise.allSettled([...historyReads])
+      return { canceled: false, ...await statisticsStore.clearAll() }
+    } finally { clearingStatistics = false }
   })
   ipcMain.handle(IPC.statisticsExport, async (event, query: StatisticsQuery): Promise<StatisticsExportResult> => {
-    if (!homeWin || event.sender.id !== homeWin.webContents.id) throw new Error('请从主面板导出统计。')
-    if (exportingStatistics) throw new Error('已有一个统计导出正在进行。')
+    if (!homeWin || !mainPages?.owns(event.sender)) throw new Error('请从主面板导出统计。')
+    if (exportingStatistics || clearingStatistics) throw new Error('请等待当前历史操作完成。')
     exportingStatistics = true
     try {
+      await statisticsReady
       const result = statisticsStore.query(query)
       if (!result.days.length) throw new Error('当前筛选范围没有可导出的统计记录。')
       const save = await dialog.showSaveDialog(homeWin, { title: '导出每日统计',
@@ -1361,6 +1323,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.appCheckUpdate, async (_e, force?: boolean) => {
     const r = await checkForUpdates(Boolean(force))
+    pushUpdateToHome(homeWin, r)
+    mainPages?.sendSettings(IPC.appUpdatePush, r)
     rebuildTrayMenu()
     return r
   })
@@ -1377,14 +1341,17 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.configGet, () => currentConfig)
   ipcMain.on(IPC.configPreview, (event, partial: unknown) => {
-    if (!homeWin || homeWin.isDestroyed() || event.sender.id !== homeWin.webContents.id) return
+    if (!homeWin || homeWin.isDestroyed() || !mainPages?.owns(event.sender)) return
     if (partial === null) { resetAppearancePreview(); return }
     const preview = appearancePreview.update(currentConfig, partial)
     if (currentConfig.danmakuScrollDirection === 'edge') applyOverlayBounds(preview)
     if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send(IPC.overlayPushConfig, preview)
   })
+
+  ipcMain.handle(IPC.appGetUpdate, () => getCachedUpdateResult())
   ipcMain.handle(IPC.configStorageGet, () => configStore.info)
   ipcMain.handle(IPC.giftCatalogGet, () => getGiftCatalogStatus())
+  ipcMain.handle(IPC.interactionsGet, () => getInteractionSnapshot())
   ipcMain.handle(IPC.giftCatalogRefresh, async () => {
     await refreshActiveRoomInfoCatalog()
     return getGiftCatalogStatus()
@@ -1398,7 +1365,7 @@ function registerIpc(): void {
     }
     const key = giftCatalogKey(patch.giftId, patch.catalogType)
     if (patch.priceYuan !== null && roomGiftCatalog.get(key)?.isLottery) {
-      throw new Error('抽奖道具没有固定的开出价值，请对实际开出的奖励补价。')
+      throw new Error('这是玩法投入礼物。请在对应奖励的记录中补充奖品单价。')
     }
     const manualGiftPrices = { ...currentConfig.manualGiftPrices }
     if (patch.priceYuan === null) delete manualGiftPrices[key]
@@ -1435,12 +1402,16 @@ function registerIpc(): void {
     const nextConfig = mergeConfig({
       ...currentConfig,
       ...partial,
-      ...(resetsManualBounds ? { overlayManualBounds: null } : {})
+      ...(resetsManualBounds ? { overlayManualBounds: null, edgeManualBounds: null } : {}),
+      ...(partial.edgeSide !== undefined && partial.edgeSide !== currentConfig.edgeSide ||
+        partial.edgeWidth !== undefined && partial.edgeWidth !== currentConfig.edgeWidth ? { edgeManualBounds: null } : {})
     })
     // 预览不写盘；保存成功后才改变运行配置，失败时撤回预览并显示错误。
     try { configStore.save(nextConfig) }
     catch (error) { resetAppearancePreview(); throw error }
     currentConfig = nextConfig
+    if (prevConfig.statsScope !== nextConfig.statsScope) publishSessionStats()
+    if (prevConfig.giftFold !== nextConfig.giftFold || prevConfig.giftComboMode !== nextConfig.giftComboMode || prevConfig.giftComboWindowSec !== nextConfig.giftComboWindowSec) publishSessionStats()
     appearancePreview.acceptSaved(currentConfig, partial)
     if (prevConfig.showDouyuEmoticons !== nextConfig.showDouyuEmoticons) refreshEmoticons()
     if (prevConfig.dailyStatisticsEnabled !== nextConfig.dailyStatisticsEnabled || prevConfig.saveDanmakuHistory !== nextConfig.saveDanmakuHistory) statisticsStore.flush()
@@ -1464,13 +1435,6 @@ function registerIpc(): void {
     broadcastConfig()
     if (sourceConfigChanged(prevConfig, currentConfig)) {
       refreshSources()
-    } else if (
-      currentConfig.overlayEnabled &&
-      currentConfig.simulateDanmaku &&
-      prevConfig.simulateIntervalMs !== currentConfig.simulateIntervalMs
-    ) {
-      // 只重启模拟计时器，不清空现有消息或统计。
-      startSimulate()
     }
     rebuildTrayMenu()
     return currentConfig
@@ -1482,22 +1446,26 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.windowOpenSettings, (_e, section?: string) => {
-    openSettings(section === 'history' ? section : undefined)
+    openSettings(section && ['window', 'appearance', 'messages', 'status', 'gifts', 'effects', 'lottery', 'motion', 'history', 'storage', 'updates'].includes(section) ? section : undefined)
     return true
   })
 
+  ipcMain.on(IPC.mainPageReady, event => {
+    mainPages?.ready(event.sender)
+  })
+
   ipcMain.on(IPC.windowClose, (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
+    const win = windowForSender(e.sender)
     if (win) win.close()
   })
 
   ipcMain.on(IPC.windowMinimize, (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
+    const win = windowForSender(e.sender)
     if (win) win.minimize()
   })
 
   ipcMain.on(IPC.windowToggleMaximize, (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
+    const win = windowForSender(e.sender)
     if (!win || win.isDestroyed()) return
     toggleWorkAreaMaximize(win)
   })
@@ -1507,12 +1475,12 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.windowStateGet, (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
+    const win = windowForSender(e.sender)
     return { maximized: Boolean(win && !win.isDestroyed() && win.isMaximized()) }
   })
 
   ipcMain.on(IPC.windowDragStart, (e, screenX: number, screenY: number) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
+    const win = windowForSender(e.sender)
     if (!win || win.isDestroyed()) return
     ensureUnmaximizedForDrag(win, screenX, screenY)
     const b = win.getBounds()
@@ -1528,7 +1496,7 @@ function registerIpc(): void {
   })
 
   ipcMain.on(IPC.windowDragMove, (e, screenX: number, screenY: number) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
+    const win = windowForSender(e.sender)
     if (!win || win.isDestroyed()) return
     if (!dragSession || dragSession.win.isDestroyed() || dragSession.win.id !== win.id) return
     const { offsetX, offsetY, width, height } = dragSession
@@ -1546,7 +1514,7 @@ function registerIpc(): void {
   })
 
   ipcMain.on(IPC.windowDragEnd, (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
+    const win = windowForSender(e.sender)
     if (
       win &&
       !win.isDestroyed() &&
@@ -1560,6 +1528,9 @@ function registerIpc(): void {
 }
 
 function whenReady(): void {
+  // 中文应用名会进入 User-Agent，导致 protocol.handle 构造 Headers 时抛 ByteString 错误。
+  // 只规范网络标识，原生窗口仍保留完整中文标题。
+  app.userAgentFallback = app.userAgentFallback.replace(/[^\x20-\x7e]/g, '')
   installGiftMediaProtocol()
   cacheManager = new CacheManager(configStore.info.directory, session.defaultSession, cachePaths.activeDirectory, () => cachePaths.directories())
   emoticonService = new EmoticonService(configStore.info.directory, catalog => {
@@ -1567,9 +1538,9 @@ function whenReady(): void {
   }, cachePaths.activeDirectory)
   statisticsStore = new StatisticsStore(join(configStore.info.directory, 'statistics'), Date.now,
     message => dialog.showErrorBox('统计历史保存失败', message))
-  statisticsStore.load()
   statisticsStore.updatePricing(roomGiftCatalog, currentConfig.manualGiftPrices)
   effectiveGiftCatalog = withManualGiftPrices(roomGiftCatalog, currentConfig.manualGiftPrices)
+  todayStats.updateCatalog(effectiveGiftCatalog, todayRoomId)
   if (currentConfig.overlayManualBounds && !currentConfig.overlayManualBounds.workArea) {
     currentConfig.overlayManualBounds.workArea = { ...overlayWorkArea(resolveOverlayDisplay(currentConfig)) }
   }
@@ -1580,11 +1551,20 @@ function whenReady(): void {
   createTray()
   void syncAppIcons()
 
+  const notifiedVersions = new Set<string>()
   scheduleUpdateChecks(
     () => homeWin,
-    () => {
+    result => {
+      mainPages?.sendSettings(IPC.appUpdatePush, result)
       rebuildTrayMenu()
-    }
+      if (Notification.isSupported() && shouldNotifyUpdate(result, currentConfig.updateNotifications, currentConfig.updateSkippedVersion) && !notifiedVersions.has(result.latestVersion!)) {
+        notifiedVersions.add(result.latestVersion!)
+        const notification = new Notification({ title: `Starveil v${result.latestVersion} 已发布`, body: '打开更新设置，查看本次更新与下载便携版。', silent: true })
+        notification.on('click', () => openSettings('updates'))
+        notification.show()
+      }
+    },
+    () => currentConfig
   )
 
   screen.on('display-metrics-changed', onDisplayLayoutChanged)
@@ -1596,10 +1576,22 @@ function whenReady(): void {
   })
 
   openHome()
-
+  statisticsReady = statisticsStore.load().then(() => {
+    statisticsLoaded = true
+    publishSessionStats()
+    // 等待期间可能已换房间、关闭飘屏或退出，只按最新设置启动一次。
+    if (!isAppQuitting && currentConfig.overlayEnabled) refreshSources()
+  })
+  statsDayTimer = setInterval(() => {
+    const date = localDateKey()
+    if (date === lastStatsDate) return
+    lastStatsDate = date
+    publishSessionStats()
+  }, 1000)
+  statsDayTimer.unref()
 }
 
-app.setName(APP_DISPLAY_NAME)
+app.setName('星慕')
 const legacyConfigPaths = getLegacyConfigPaths()
 const dataDirectory = getWritableDataDirectory()
 mkdirSync(dataDirectory, { recursive: true })
@@ -1652,13 +1644,13 @@ app.on('before-quit', () => {
   stopDesktopState?.()
   stopDesktopState = null
   if (statsPublishTimer) clearTimeout(statsPublishTimer)
+  if (statsDayTimer) clearInterval(statsDayTimer)
   if (overlayBoundsRememberTimer) {
     clearTimeout(overlayBoundsRememberTimer)
     overlayBoundsRememberTimer = null
     rememberManualOverlayBounds()
   }
   stopDouyu()
-  stopSimulate()
   tray?.destroy()
   tray = null
 })
@@ -1669,3 +1661,4 @@ app.on('web-contents-created', (_e, contents) => {
     return { action: 'deny' }
   })
 })
+

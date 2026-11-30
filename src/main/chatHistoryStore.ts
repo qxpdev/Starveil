@@ -14,6 +14,8 @@ export class ChatHistoryStore {
 
   get saveNotice(): string | null { return this.notice }
 
+  clearPending(): void { this.pending.clear(); this.notice = null }
+
   record(roomId: string, message: ChatMessage): void {
     const time = this.now()
     const date = localDateKey(time)

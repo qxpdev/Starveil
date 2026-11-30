@@ -8,20 +8,23 @@ if (process.platform !== 'win32') throw new Error('Starveil 只构建 Windows �
 const root = resolve(__dirname, '..')
 ;(async () => {
   cleanGeneratedDirectory(root, join('release', '.build'))
-  const artifacts = await build({ targets: Platform.WINDOWS.createTarget('portable', Arch.x64),
+  const artifacts = await build({ targets: Platform.WINDOWS.createTarget(['portable', 'zip'], Arch.x64),
     publish: 'never', config: { directories: { output: 'release/.build' } } })
   const executables = artifacts.filter(file => file.toLowerCase().endsWith('.exe'))
-  if (executables.length !== 1) throw new Error('没有生成唯一的 Windows 便携程序。')
+  const archives = artifacts.filter(file => file.toLowerCase().endsWith('.zip'))
+  if (executables.length !== 1 || archives.length !== 1) throw new Error('没有生成完整的 Windows EXE 与 ZIP 便携包。')
   mkdirSync(join(root, 'release'), { recursive: true })
-  const output = join(root, 'release', basename(executables[0]))
-  copyFileSync(executables[0], output)
-  const checksum = createHash('sha256').update(readFileSync(output)).digest('hex')
-  writeFileSync(output + '.sha256', `${checksum}  ${basename(output)}\n`, 'utf8')
+  for (const artifact of [...executables, ...archives]) {
+    const output = join(root, 'release', basename(artifact))
+    copyFileSync(artifact, output)
+    const checksum = createHash('sha256').update(readFileSync(output)).digest('hex')
+    writeFileSync(output + '.sha256', `${checksum}  ${basename(output)}\n`, 'utf8')
+    console.log('Windows 便携包：' + output)
+    console.log('SHA-256 校验：' + output + '.sha256')
+  }
   const manifest = require('../package.json')
-  const notices = join(root, 'release', `${manifest.build.productName}-${manifest.version}-NOTICES.txt`)
+  const notices = join(root, 'release', `Starveil-${manifest.version}-NOTICES.txt`)
   copyFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), notices)
   cleanGeneratedDirectory(root, join('release', '.build'))
-  console.log('Windows 程序：' + output)
-  console.log('SHA-256 校验：' + output + '.sha256')
   console.log('开源许可声明：' + notices)
 })().catch(error => { console.error(error); process.exitCode = 1 })

@@ -3,21 +3,34 @@ import { danmakuColorForCol } from '../shared/danmakuColor'
 import { EmoticonRenderer } from './emoticons'
 import type { DanmakuPayload, OverlayStatsPayload, GiftMetadata } from '../shared/types'
 import { giftCatalogKey } from '../shared/giftMetadata'
-import { GiftPresentationStore, giftQuantity, type PresentedGift } from '../shared/giftPresentation'
+import { GiftPresentationStore, giftQuantity } from '../shared/giftPresentation'
 import { giftValueTier } from '../shared/giftAppearance'
 import { advanceFlowMotion, retargetFlowMotion, incomingBatchSize, motionSpeedScale, type MotionState } from '../shared/motion'
 import { EDGE_EXIT_MS, EDGE_EXIT_EASING, edgeReadComplete } from '../shared/edgeMotion'
 import { EdgeStage } from './edgeStage'
+import { giftDisplayProtected, groupGiftDisplay, type GiftDisplayGroup } from '../shared/giftDisplay'
 import { OfficialGiftEffects } from './giftEffects'
+import { appendLotteryEquation } from './lotteryCard'
+import { icon, hydrateIcons } from './icons'
+import { interactionStatus } from '../shared/interactionStatus'
+import { applyMotionTheme, numberSpan, setAnimatedNumber } from './presentationMotion'
+import './giftCards.css'
+import './chatHighlights.css'
+import { resolveChatHighlight } from '../shared/chatHighlight'
+import { giftBatchTier, giftEffectSources } from '../shared/giftEffectSelection'
+import { officialGiftColor } from '../shared/giftMedia'
+import { resolveFansMedalArt, type FansMedalCatalog } from '../shared/fansMedal'
+import './fansMedal.css'
 import {
   DIAMOND_ICON_URL,
   NOBLE_ICON_URLS,
   ROOM_ADMIN_ICON_URL,
   nativeFansMedalBackgroundUrl,
   nativeUserLevelUrl,
-  normalizeNativeFansLevel,
   normalizeNativeLevel
 } from './douyuNative'
+
+hydrateIcons()
 
 interface PendingMessage {
   key: string
@@ -39,25 +52,14 @@ interface CommonEntry extends PendingMessage {
   parts: MessageRowParts
 }
 
-interface HighlightEntry extends PresentedGift {
+interface HighlightEntry extends GiftDisplayGroup {
   shownAt: number
   expiresAt: number
   element: HTMLLIElement
   signature: string
 }
 
-interface MovingEntry extends PendingMessage {
-  createdAt: number
-  x: number
-  y: number
-  width: number
-  height: number
-  lane: number
-  parts: MessageRowParts
-}
-
 const NORMAL_INCOMING_INTERVAL_MS = 300
-const MOVING_GAP_PX = 12
 const STATUS_ROTATION_MS = 15_000
 const EXIT_FADE_MS = 220
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -86,7 +88,6 @@ const statusRotatingLabel = requiredElement<HTMLElement>('statusRotatingLabel')
 const statusRotatingValue = requiredElement<HTMLElement>('statusRotatingValue')
 const statusRotatingChange = requiredElement<HTMLElement>('statusRotatingChange')
 const unlockIndicator = requiredElement<HTMLButtonElement>('unlockIndicator')
-const movingLayer = requiredElement<HTMLDivElement>('movingLayer')
 const edgeLayer = requiredElement<HTMLOListElement>('edgeLayer')
 const edgeScene = requiredElement<HTMLElement>('edgeScene')
 const edgeStage = new EdgeStage(edgeLayer, fitEntryToHeight, replaceEdgeElement)
@@ -101,6 +102,8 @@ function configureEdgeStages(cfg: AppConfig): void {
 
 const giftPresentation = new GiftPresentationStore()
 const giftEffects = new OfficialGiftEffects()
+document.addEventListener('visibilitychange', () => { if (document.hidden) giftEffects.stop() })
+window.addEventListener('pagehide', () => giftEffects.clear())
 let giftRenderDirty = false
 let nextGiftSyncAt = 0
 interface FlowLayout {
@@ -115,7 +118,6 @@ const pendingMessages: PendingMessage[] = []
 let lastDisplayEventAt = 0
 const commonEntries: CommonEntry[] = []
 const highlightEntries: HighlightEntry[] = []
-const movingEntries: MovingEntry[] = []
 
 let config: AppConfig | null = null
 let stats: OverlayStatsPayload = {
@@ -273,28 +275,65 @@ function createAvatar(payload: DanmakuPayload, extraClass = ''): HTMLSpanElement
   return avatar
 }
 
-function displayFansLevel(value: string | undefined): number | null {
-  const parsed = Number.parseInt(String(value ?? '').trim(), 10)
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.min(999, parsed) : null
+let fansMedalCatalog: FansMedalCatalog | undefined
+let nextFansMedalRequest = 0
+
+function requestFansMedalCatalog(): void {
+  if (fansMedalCatalog || Date.now() < nextFansMedalRequest) return
+  nextFansMedalRequest = Infinity
+  void window.overlayApi.getFansMedalCatalog().then(catalog => {
+    fansMedalCatalog = catalog
+    for (const entry of commonEntries) {
+      const current = entry.parts.element.querySelector('.fans-medal')
+      if (current) {
+        current.replaceWith(createFansMedal(entry.payload)!)
+        fittedLayouts.delete(entry.parts.element)
+      }
+    }
+    scheduleLayout()
+  }, error => {
+    console.warn('斗鱼粉丝牌目录暂不可用', error)
+    nextFansMedalRequest = Date.now() + 60_000
+  })
 }
 
 function createFansMedal(payload: DanmakuPayload): HTMLSpanElement | null {
   const name = String(payload.fansName ?? '').trim()
-  const level = displayFansLevel(payload.fansLevel)
-  if (!name || level == null || level < 1) return null
+  const level = Number(payload.fansLevel)
+  if (!name || !Number.isSafeInteger(level) || level < 1) return null
 
-  const nativeLevel = normalizeNativeFansLevel(payload.fansLevel)
+  requestFansMedalCatalog()
+  const art = resolveFansMedalArt(fansMedalCatalog, payload, level)
   const medal = document.createElement('span')
   medal.className = 'item fans-medal'
   medal.title = `粉丝牌：${name} · ${level}级`
   medal.setAttribute('aria-label', medal.title)
   const badge = appendSpan(medal, 'fans-medal__badge')
-  badge.style.backgroundImage = `url(${nativeFansMedalBackgroundUrl(nativeLevel)})`
-  appendSpan(badge, 'fans-medal__level', String(level))
-  appendSpan(badge, 'fans-medal__name', name)
-  if (payload.isDiamond) {
-    const diamond = appendImage(medal, 'fans-medal__diamond', DIAMOND_ICON_URL, '钻粉')
-    diamond.addEventListener('error', () => diamond.remove(), { once: true })
+  badge.classList.toggle('has-suffix', Boolean(art.suffix))
+  badge.classList.toggle('super-fans', level >= 61)
+  const background = art.background ?? nativeFansMedalBackgroundUrl(level)
+  badge.style.setProperty('--medal-backdrop', `url("${background}")`)
+  if (art.prefix) {
+    const prefix = appendImage(badge, 'fans-medal__prefix', art.prefix)
+    prefix.addEventListener('error', () => prefix.remove(), { once: true })
+  }
+  // 超级牌底图自带 S 等级；目录尚未到达时先显示协议等级。
+  if (level < 61 || !art.background) {
+    const number = appendSpan(badge, 'fans-medal__level', String(level))
+    if (level <= 60) number.style.setProperty('--digit-position', `${(level - 1) / 59 * 100}%`)
+  }
+  const nameSlot = appendSpan(badge, 'fans-medal__name')
+  appendSpan(nameSlot, 'fans-medal__text', name)
+  if (art.suffix) {
+    const identity = payload.fansMedal
+    const suffix = appendImage(badge, 'fans-medal__diamond', art.suffix,
+      payload.isDiamond || identity?.diamondProtected ? '钻粉' : '粉丝俱乐部')
+    suffix.classList.toggle('is-protected', Boolean(identity?.diamondProtected))
+    const month = identity?.diamondMonths ? appendSpan(badge, 'fans-medal__month', String(identity.diamondMonths)) : null
+    suffix.addEventListener('error', () => {
+      suffix.remove()
+      month?.remove()
+    }, { once: true })
   }
   return medal
 }
@@ -311,6 +350,14 @@ function createUserLevel(rawLevel: string | undefined): HTMLSpanElement | null {
 }
 
 function appendIdentity(info: HTMLElement, payload: DanmakuPayload, cfg: AppConfig): void {
+  if (hasChatModule(cfg, 'level')) {
+    const userLevel = createUserLevel(payload.level)
+    if (userLevel) info.appendChild(userLevel)
+  }
+  if (hasChatModule(cfg, 'medal')) {
+    const medal = createFansMedal(payload)
+    if (medal) info.appendChild(medal)
+  }
   if (hasChatModule(cfg, 'moderator') && payload.isRoomAdmin) {
     const moderator = appendSpan(info, 'item moderator')
     moderator.style.backgroundImage = `url(${ROOM_ADMIN_ICON_URL})`
@@ -327,16 +374,6 @@ function appendIdentity(info: HTMLElement, payload: DanmakuPayload, cfg: AppConf
     const noble = appendSpan(info, 'item noble-fallback', '贵')
     noble.title = '贵族'
   }
-
-  if (hasChatModule(cfg, 'medal')) {
-    const medal = createFansMedal(payload)
-    if (medal) info.appendChild(medal)
-  }
-
-  if (hasChatModule(cfg, 'level')) {
-    const userLevel = createUserLevel(payload.level)
-    if (userLevel) info.appendChild(userLevel)
-  }
 }
 
 function giftCount(payload: DanmakuPayload): number {
@@ -344,34 +381,38 @@ function giftCount(payload: DanmakuPayload): number {
 }
 
 function createGiftImage(payload: DanmakuPayload, className = 'item gift-image'): HTMLElement {
-  const imageUrl = safeDouyuImageUrl(!motionAllowed() ? payload.giftStaticImage || payload.giftImage : payload.giftImage)
+  const membershipImage = payload.giftKind === 'diamond' ? DIAMOND_ICON_URL
+    : payload.giftKind === 'noble' ? NOBLE_ICON_URLS[Number(payload.nobleLevel)] : undefined
+  const image = (config?.giftSkinEnabled ? payload.giftSkinImage || payload.giftImage : payload.giftImage) || membershipImage
+  const still = (config?.giftSkinEnabled ? payload.giftSkinStaticImage || payload.giftStaticImage : payload.giftStaticImage) || membershipImage
+  const imageUrl = safeDouyuImageUrl(!motionAllowed() ? still || image : image)
   if (!imageUrl) {
     const element = document.createElement('span')
     element.className = `${className} gift-image--fallback`
-    element.textContent = '礼'
+    element.append(icon('gift'))
     element.title = payload.giftName || '礼物'
     return element
   }
 
-  const image = document.createElement('img')
-  image.className = className
-  image.src = imageUrl
-  image.alt = payload.giftName || '礼物'
-  image.loading = 'eager'
-  image.decoding = 'async'
-  image.referrerPolicy = 'no-referrer'
-  image.addEventListener(
+  const img = document.createElement('img')
+  img.className = className
+  img.src = imageUrl
+  img.alt = payload.giftName || '礼物'
+  img.loading = 'eager'
+  img.decoding = 'async'
+  img.referrerPolicy = 'no-referrer'
+  img.addEventListener(
     'error',
     () => {
       const element = document.createElement('span')
       element.className = `${className} gift-image--fallback`
-      element.textContent = '礼'
+      element.append(icon('gift'))
       element.title = payload.giftName || '礼物'
-      image.replaceWith(element)
+      img.replaceWith(element)
     },
     { once: true }
   )
-  return image
+  return img
 }
 
 function resolvedMessageColor(cfg: AppConfig, payload: DanmakuPayload): string {
@@ -402,7 +443,14 @@ function createMessageRow(
   row.appendChild(info)
 
   appendIdentity(info, payload, cfg)
-  if (payload.isHighEnergy) appendSpan(info, 'item high-energy-label', '高能')
+  const spotlight = resolveChatHighlight(payload, cfg)
+  if (spotlight) {
+    row.classList.add('chat-spotlight', `chat-spotlight--${spotlight.kind}`)
+    row.classList.toggle('chat-spotlight-motion', cfg.chatHighlightAnimation && cfg.motionEnabled)
+    if (spotlight.kind !== 'moderator' || !payload.isRoomAdmin || payload.isSuper || !hasChatModule(cfg, 'moderator')) {
+      appendSpan(info, 'item chat-spotlight-label', spotlight.label)
+    }
+  } else if (payload.isHighEnergy) appendSpan(info, 'item high-energy-label', '高能')
   const username = appendSpan(
     info,
     `item username${payload.isSuper ? ' is-super' : ''}`,
@@ -427,7 +475,6 @@ function createMessageRow(
     if (isOrdinaryGift) {
       const action = appendSpan(info, 'item content gift-action', '送出')
       action.style.color = safeColor(cfg.minorTextColor, '#bcbcbc')
-      if (hasChatModule(cfg, 'gifticon')) info.appendChild(createGiftImage(payload))
       const name = appendSpan(info, 'item gift-name', String(payload.giftName ?? '').trim() || '礼物')
       name.style.color = safeColor(cfg.giftTextColor, '#f7b500')
       name.title = name.textContent || '礼物'
@@ -476,27 +523,57 @@ function shouldHighlight(payload: DanmakuPayload, cfg: AppConfig): boolean {
   return cfg.markedFilterYuan <= 0
 }
 
-function createHighlightRow(payload: DanmakuPayload, cfg: AppConfig): HTMLLIElement {
+/** 官方礼物条是信息区内的素材，统一外层卡片承载完整动画。 */
+function updateGiftBanner(row: HTMLElement, payload: DanmakuPayload, cfg: AppConfig): void {
+  const slot = row.querySelector<HTMLElement>('.gift-banner-slot')!
+  const url = cfg.giftOfficialBanner && !row.classList.contains('has-subscription-stage') ? safeDouyuImageUrl(payload.giftBanner) : null
+  if (slot.dataset.bannerUrl === (url || '')) return
+  slot.dataset.bannerUrl = url || ''
+  row.classList.remove('has-official-banner')
+  slot.replaceChildren()
+  if (!url) return
+  const banner = document.createElement('img')
+  banner.className = 'official-gift-banner'
+  banner.alt = ''
+  banner.setAttribute('aria-hidden', 'true')
+  // 官方 CDN 提供 CORS，图片保持原始比例和透明轮廓。
+  banner.crossOrigin = 'anonymous'
+  banner.onload = () => {
+    if (banner.parentElement !== slot) return
+    row.classList.add('has-official-banner')
+  }
+  banner.onerror = () => {
+    if (banner.parentElement !== slot) return
+    banner.remove()
+    row.classList.remove('has-official-banner')
+  }
+  slot.appendChild(banner)
+  banner.src = url
+}
+
+function createGiftRow(payload: DanmakuPayload, cfg: AppConfig, loadBanner: boolean, grouped = false): HTMLLIElement {
   const row = document.createElement('li')
   const summary = payload.lotterySummary
-  row.className = `highlight-row${summary ? ' is-lottery' : cfg.giftLayout === 'inline' ? ' is-inline-gift' : ''}`
+  row.className = `highlight-row${summary && !grouped ? ' is-lottery' : ''}`
+  const subscriptionStage = payload.giftKind === 'diamond' && motionAllowed() && giftEffectSources(payload, cfg).length > 0
+  row.classList.toggle('has-subscription-stage', subscriptionStage)
   row.dataset.valueTier = cfg.giftValueColors ? giftValueTier(payload) : 'neutral'
+  const skinColor = !cfg.giftValueColors && cfg.giftSkinEnabled && officialGiftColor(payload.giftSkinColor)
+  if (skinColor) row.style.setProperty('--gift-accent', skinColor)
   row.title = `${payload.nick || '观众'} 送出 ${payload.giftName || '礼物'} ×${giftCount(payload)}`
-  const bannerSlot = appendSpan(row, 'gift-banner-slot')
-  const bannerUrl = cfg.giftOfficialBanner && safeDouyuImageUrl(payload.giftBanner)
-  if (bannerUrl) {
-    row.classList.add('has-official-banner')
-    const banner = appendImage(bannerSlot, 'official-gift-banner', bannerUrl)
-    banner.addEventListener('error', () => { banner.hidden = true; row.classList.remove('has-official-banner') }, { once: true })
-  }
-  if (summary) row.title += '\n投入与已收到的奖励金额分别累计；同一观众、同一活动的连续开奖合并。' +
-    '\n金额随实际广播累计，不代表平台已完成结算。' +
+  if (summary) row.title += `\n${interactionStatus(payload).description}` +
+    '\n金额随收到的消息累计，不代表平台已完成结算。' +
     summary.rewards.map(reward => `\n${reward.name} ×${reward.count}：${reward.value == null ? '价格待确认' : `¥${formatMoney(reward.value) || '0'}`}`).join('')
 
   const top = document.createElement('div')
   top.className = 'highlight-row__top'
+  const inlineHeader = !subscriptionStage && (!summary || grouped)
+  const singleGift = inlineHeader && !grouped
+  top.classList.toggle('gift-header', inlineHeader)
+  top.classList.toggle('gift-single', singleGift)
   row.appendChild(top)
-  top.appendChild(createAvatar(payload, 'highlight-row__avatar'))
+  appendSpan(row, 'gift-banner-slot').setAttribute('aria-hidden', 'true')
+  if (loadBanner) updateGiftBanner(row, payload, cfg)
 
   const right = document.createElement('div')
   right.className = 'highlight-row__right'
@@ -505,40 +582,50 @@ function createHighlightRow(payload: DanmakuPayload, cfg: AppConfig): HTMLLIElem
   const user = document.createElement('div')
   user.className = 'highlight-row__user'
   right.appendChild(user)
+  const avatar = createAvatar(payload, 'highlight-row__avatar')
+  if (inlineHeader) (singleGift ? right : top).prepend(avatar)
+  else row.appendChild(avatar)
   const username = appendSpan(user, `username${payload.isSuper ? ' is-super' : ''}`, payload.nick || '观众')
   username.title = payload.nick || '观众'
   username.style.color = safeColor(cfg.usernameTextColor, '#56e3f9')
+  const priceParent = singleGift ? appendSpan(top, 'gift-single__value') : user
   const totalPrice = giftTotalPrice(payload)
-  if (summary) {
-    const knownReward = summary.rewardCount > summary.unpricedRewardCount
-    const price = appendSpan(user, `highlight-row__price${!knownReward ? ' is-pending' : ''}`)
-    appendSpan(price, 'gift-value-label', summary.rewardCount ? '已开' : '奖励')
-    appendSpan(price, 'gift-amount', summary.rewardCount === 0 ? '待开奖' : !knownReward ? '待补价' :
-      `¥${formatMoney(summary.rewardValue) || '0'}${summary.unpricedRewardCount ? '+' : ''}`)
-    price.title = `已收到 ${summary.rewardCount} 件奖励${summary.unpricedRewardCount ? `，其中 ${summary.unpricedRewardCount} 件待补价` : ''}`
-  }
+  if (summary) user.title = summary.aggregation === 'activity' ? '玩法累计' : payload.lotteryActivityName || '玩法礼物'
   else if (totalPrice > 0) {
-    const price = appendSpan(user, 'highlight-row__price')
-    appendSpan(price, 'gift-amount', `¥${formatMoney(totalPrice)}`)
+    const price = appendSpan(priceParent, 'highlight-row__price')
+    numberSpan(price, 'gift-amount', totalPrice, '¥')
     price.title = payload.giftPriceSource === 'manual' ? '按手动补价计算' : '按斗鱼目录价格计算'
   }
-  else if (payload.giftIsLottery) appendSpan(user, 'highlight-row__price is-pending', '待开奖')
-  else if (payload.giftIsFree || payload.giftPrice === 0) appendSpan(user, 'highlight-row__price is-pending', '免费')
-  else if (payload.giftKind === 'unknown') appendSpan(user, 'highlight-row__price is-pending', '待补价')
+  else if (payload.giftIsLottery) appendSpan(priceParent, 'highlight-row__price is-pending', '尚未收到奖励')
+  else if (payload.giftIsFree || payload.giftPrice === 0) appendSpan(priceParent, 'highlight-row__price is-pending', '免费')
+  else if (Number.isFinite(payload.giftReferencePrice) && payload.giftReferencePrice! > 0) {
+    const price = appendSpan(priceParent, 'highlight-row__price is-reference')
+    appendSpan(price, 'gift-value-label', '官方标价')
+    numberSpan(price, 'gift-amount', payload.giftReferencePrice!, '¥')
+    price.title = '此金额为官方标准价；本次实际支付金额未提供，不计入已确认消费。'
+  }
+  else if (payload.giftKind === 'diamond' || payload.giftKind === 'noble') appendSpan(priceParent, 'highlight-row__price is-pending', '金额未提供')
+  else if (payload.giftKind === 'unknown') appendSpan(priceParent, 'highlight-row__price is-pending', '价格未确认')
+
+  if (grouped) return row
 
   const gift = document.createElement('div')
   gift.className = 'highlight-row__gift'
-  right.appendChild(gift)
+  const giftParent = singleGift ? user : right
+  giftParent.appendChild(gift)
   const isOrdinaryGift = payload.giftKind === 'gift' || payload.giftKind === 'unknown' || !payload.giftKind
+  if (isOrdinaryGift || payload.giftKind === 'diamond' || payload.giftKind === 'noble' || payload.giftImage || payload.giftVideo || payload.giftVideoLow || payload.giftVideoMid || payload.giftSvga) {
+    const art = appendSpan(subscriptionStage ? row : summary ? top : priceParent, `gift-art${subscriptionStage ? ' gift-art--subscription' : ''}`)
+    const prize = summary?.rewards[0]
+    art.appendChild(createGiftImage(prize ? { nick: '', text: prize.name, giftName: prize.name, giftImage: prize.image } : payload, 'gift-image'))
+    if (!summary) appendSpan(art, 'gift-effect-host')
+  }
   if (isOrdinaryGift) {
-    const art = appendSpan(top, 'gift-art')
-    art.appendChild(createGiftImage(payload, 'gift-image'))
-    appendSpan(art, 'gift-effect-host')
     const name = appendSpan(gift, 'gift-name', String(payload.giftName ?? '').trim() || '礼物')
     name.title = name.textContent || '礼物'
     name.style.color = safeColor(cfg.giftTextColor, '#f7b500')
     const count = giftCount(payload)
-    if (count > 0) appendSpan(gift, 'gift-count', `×${count}`)
+    if (count > 0) numberSpan(gift, 'gift-count', count, '×', '', 0)
   } else {
     appendSpan(
       gift,
@@ -548,27 +635,98 @@ function createHighlightRow(payload: DanmakuPayload, cfg: AppConfig): HTMLLIElem
   }
 
   if (summary) {
-    const input = appendSpan(gift, 'gift-cost')
-    appendSpan(input, 'gift-value-label', '投入')
-    appendSpan(input, 'gift-amount', summary.inputCount === 0 ? '待关联' :
-      summary.inputValue == null ? '待确认' : `¥${formatMoney(summary.inputValue) || '0'}`)
-    input.title = summary.inputCount ? `投入 ${summary.inputCount} 份` : '尚未收到对应投入广播'
-    if (summary.rewards.length) {
-      const rewards = appendSpan(row, 'lottery-rewards')
-      for (const item of summary.rewards) appendSpan(rewards, 'lottery-reward-item', `${item.name} ×${item.count}${item.value == null ? ' · 待补价' : ''}`)
-    }
-    if (summary.unpricedRewardCount) appendSpan(row, 'gift-pending-note', `${summary.unpricedRewardCount} 件待补价 · 金额自动更新`)
+    // 两侧使用等宽区域：头像与观众在左，实际奖品名称与奖品图标在右。
+    const sender = appendSpan(top, 'lottery-party lottery-party--sender')
+    sender.appendChild(right)
+    const prizes = appendSpan(top, 'lottery-party lottery-party--prizes')
+    const names = appendSpan(prizes, 'lottery-prize-names')
+    if (cfg.lotteryShowRewards && summary.rewards.length) {
+      for (const item of summary.rewards.slice(0, 2)) {
+        const line = appendSpan(names, 'lottery-prize-line')
+        const name = appendSpan(line, 'gift-name', item.name)
+        name.title = item.name; name.style.color = safeColor(cfg.giftTextColor, '#f7b500')
+        appendSpan(line, 'gift-count', `×${item.count}`)
+      }
+      if (summary.rewards.length > 2) appendSpan(names, 'lottery-prize-more', `另 ${summary.rewards.length - 2} 种`)
+    } else appendSpan(names, 'lottery-prize-more', summary.rewardCount ? `已收到 ${summary.rewardCount} 件` : '奖励未收到')
+    const art = top.querySelector('.gift-art')
+    if (art) prizes.appendChild(art)
+    appendLotteryEquation(row, summary, cfg, payload)
+    if (summary.unpricedRewardCount) appendSpan(row, 'gift-pending-note', `${summary.unpricedRewardCount} 件价格未确认 · 资料更新后补全`)
   } else if (payload.lotteryUnmatched) {
-    appendSpan(row, 'gift-pending-note', '奖励已记录 · 暂未关联到对应投入')
+    const status = interactionStatus(payload)
+    appendSpan(row, 'gift-pending-note', `奖励已保留 · ${status.label}`).title = status.description
   }
+  appendGiftIndicators(row, payload, cfg)
+  return row
+}
 
+function appendGiftIndicators(row: HTMLElement, payload: DanmakuPayload, cfg: AppConfig): void {
+  const tier = cfg.giftTierEnabled && giftBatchTier(payload)
+  if (tier) {
+    const badge = appendSpan(row, 'gift-batch-tier')
+    badge.classList.toggle('gift-batch-tier--motion', cfg.giftTierAnimation && cfg.motionEnabled)
+    appendSpan(badge, 'gift-batch-tier__spark').append(icon('sparkles'))
+    appendSpan(badge, 'gift-batch-tier__name', tier.label)
+    appendSpan(badge, 'gift-batch-tier__count', `本次 ×${tier.count}`)
+  }
+}
+
+function createHighlightRow(item: GiftDisplayGroup, cfg: AppConfig, loadBanner = true): HTMLLIElement {
+  const row = createGiftRow(item.payload, cfg, loadBanner, item.gifts.length > 1)
+  if (item.gifts.length === 1) return row
+  row.classList.add('is-gift-group')
+  row.dataset.valueTier = cfg.giftValueColors ? giftValueTier(item.gifts.map(gift => gift.payload)) : 'neutral'
+  const total = item.gifts.reduce((sum, gift) => sum + giftTotalPrice(gift.payload), 0)
+  const pending = item.gifts.some(gift => giftValueTier(gift.payload) === 'pending' || Boolean(gift.payload.lotterySummary?.unpricedRewardCount))
+  const user = row.querySelector<HTMLElement>('.highlight-row__user')!
+  let price = user.querySelector<HTMLElement>('.highlight-row__price')
+  if (!price) price = appendSpan(user, 'highlight-row__price')
+  price.replaceChildren()
+  price.className = `highlight-row__price${total > 0 ? '' : ' is-pending'}`
+  price.title = '本栏各项已确认的礼物或奖励价值合计；玩法投入和未提供的实付金额不计入。'
+  if (total > 0) {
+    appendSpan(price, 'gift-value-label', pending ? '已知合计' : '合计')
+    numberSpan(price, 'gift-amount', total, '¥')
+  } else price.textContent = pending ? '价格待确认' : '免费'
+
+  const list = appendSpan(row, 'gift-group-items')
+  for (const gift of item.gifts) {
+    const payload = gift.payload
+    const line = appendSpan(list, 'gift-group-item')
+    line.dataset.giftKey = gift.key
+    const detail = appendSpan(line, 'gift-group-detail')
+    const art = appendSpan(detail, 'gift-art')
+    art.appendChild(createGiftImage(payload, 'gift-image'))
+    if (payload === item.payload && !payload.lotterySummary) {
+      if (row.classList.contains('has-subscription-stage')) {
+        const stage = appendSpan(row, 'gift-art gift-art--subscription')
+        stage.appendChild(createGiftImage(payload, 'gift-image'))
+        appendSpan(stage, 'gift-effect-host')
+      } else appendSpan(art, 'gift-effect-host')
+    }
+    const description = appendSpan(detail, 'gift-group-description')
+    const name = appendSpan(description, 'gift-name', payload.giftName || '礼物')
+    name.title = name.textContent!
+    name.style.color = safeColor(cfg.giftTextColor, '#f7b500')
+    const count = giftCount(payload)
+    if (count > 0) numberSpan(description, 'gift-count', count, '×', '', 0)
+    const value = giftTotalPrice(payload)
+    if (payload.lotterySummary) appendLotteryEquation(line, payload.lotterySummary, cfg, payload)
+    else if (value > 0) numberSpan(line, 'gift-group-value', value, '¥')
+    else appendSpan(line, 'gift-group-value', giftValueTier(payload) === 'free' ? '免费' : '待确认')
+    if (payload.lotterySummary) line.title = interactionStatus(payload).description
+  }
+  appendGiftIndicators(row, item.payload, cfg)
+  row.title = `${item.payload.nick || '观众'} 的连续送礼` + item.gifts.map(({ payload }) =>
+    `\n${payload.giftName || '礼物'}${giftCount(payload) > 0 ? ` ×${giftCount(payload)}` : ''}${payload.lotterySummary ? ` · ${interactionStatus(payload).description}` : ` · ${giftTotalPrice(payload) > 0 ? `¥${formatMoney(giftTotalPrice(payload))}` : giftValueTier(payload) === 'free' ? '免费' : '价格待确认'}`}`).join('')
   return row
 }
 
 /** 更新数字与图片属性时保留原节点，避免连击、补价重新播放进场和 GIF。 */
 function patchVisualChildren(target: Element, source: Element): void {
   // 播放器自管 canvas 生命周期，补价/连击只更新旁边的文本和官方图片。
-  if (target.classList.contains('gift-effect-host')) return
+  if (target.classList.contains('gift-effect-host') || target.classList.contains('gift-banner-slot')) return
   const next = [...source.childNodes]
   for (let index = 0; index < next.length; index += 1) {
     const node = next[index]!
@@ -577,26 +735,43 @@ function patchVisualChildren(target: Element, source: Element): void {
     if (old.nodeType !== node.nodeType || (old instanceof Element && node instanceof Element && old.tagName !== node.tagName)) {
       old.replaceWith(node)
     } else if (old instanceof Element && node instanceof Element) {
-      if (old.classList.contains('gift-art') && old.classList.contains('is-playing')) node.classList.add('is-playing')
+      if (old.classList.contains('gift-effect-host') !== node.classList.contains('gift-effect-host') ||
+          old.classList.contains('gift-banner-slot') !== node.classList.contains('gift-banner-slot')) {
+        old.replaceWith(node)
+        continue
+      }
+      // 官方条自己管理资源加载与失败回退，数字补齐不重新下载或清掉已生效的轮廓。
+      if (old.classList.contains('gift-banner-slot') && node.classList.contains('gift-banner-slot')) continue
+      const previousNumber = old instanceof HTMLElement && old.dataset.number !== undefined ? Number(old.dataset.number)
+        : old.classList.contains('lottery-metric__pending') ? 0 : undefined
+      // 只在动画宿主保留时继承播放状态，交出宿主的旧分项恢复显示礼物图。
+      if (old.classList.contains('gift-art') && old.classList.contains('is-playing') &&
+          old.querySelector('.gift-effect-host') && node.querySelector('.gift-effect-host')) node.classList.add('is-playing')
       for (const name of old.getAttributeNames()) if (!node.hasAttribute(name)) old.removeAttribute(name)
       for (const name of node.getAttributeNames()) {
         const value = node.getAttribute(name)!
         if (old.getAttribute(name) !== value) old.setAttribute(name, value)
       }
-      patchVisualChildren(old, node)
+      if (old instanceof HTMLElement && node instanceof HTMLElement && node.dataset.number !== undefined && config) {
+        setAnimatedNumber(old, Number(node.dataset.number), config, previousNumber)
+      } else patchVisualChildren(old, node)
     } else if (old.nodeValue !== node.nodeValue) old.nodeValue = node.nodeValue
   }
   while (target.childNodes.length > next.length) target.lastChild!.remove()
 }
 
 function updateHighlightVisual(entry: HighlightEntry, cfg: AppConfig): void {
-  const next = createHighlightRow(entry.payload, cfg)
+  const next = createHighlightRow(entry, cfg, false)
   entry.element.title = next.title
-  entry.element.classList.toggle('is-lottery', Boolean(entry.payload.lotterySummary))
-  entry.element.classList.toggle('is-inline-gift', next.classList.contains('is-inline-gift'))
-  entry.element.classList.toggle('has-official-banner', next.classList.contains('has-official-banner'))
+  entry.element.classList.toggle('is-lottery', next.classList.contains('is-lottery'))
+  entry.element.classList.toggle('has-subscription-stage', next.classList.contains('has-subscription-stage'))
+  entry.element.classList.toggle('is-gift-group', next.classList.contains('is-gift-group'))
   entry.element.dataset.valueTier = next.dataset.valueTier
+  const accent = next.style.getPropertyValue('--gift-accent')
+  if (accent) entry.element.style.setProperty('--gift-accent', accent)
+  else entry.element.style.removeProperty('--gift-accent')
   patchVisualChildren(entry.element, next)
+  updateGiftBanner(entry.element, entry.payload, cfg)
   fittedLayouts.delete(entry.element)
 }
 
@@ -605,11 +780,13 @@ function fadeOut(element: HTMLElement, remove: () => void): void {
   if (exitAnimations.has(element)) return
   if (reducedMotion.matches || config?.motionEnabled === false) { remove(); return }
   const edge = edgeStageOf(element)
+  const minimal = config?.motionStyle === 'minimal'
   const frames = edge
-    ? [edge.freeze(element), { transform: edge.travel, opacity: 0 }]
-    : [{ opacity: getComputedStyle(element).opacity }, { opacity: 0 }]
+    ? [edge.freeze(element), { ...(minimal ? {} : { transform: edge.travel }), opacity: 0 }]
+    : [{ opacity: getComputedStyle(element).opacity }, { opacity: 0, ...(minimal ? {} : { transform: `translateY(${-6 * (config?.motionIntensity || 1)}px)` }) }]
   const animation = element.animate(frames, {
-    duration: (edge ? EDGE_EXIT_MS : EXIT_FADE_MS) / motionSpeedScale(config?.speedPxPerSec),
+    // 离场保持短时淡出；延长进场不连带延长退场占位。
+    duration: Math.max(80, (edge ? EDGE_EXIT_MS : EXIT_FADE_MS) * Math.min(1, (config?.motionDurationMs || 280) / 280) / motionSpeedScale(config?.speedPxPerSec)),
     easing: edge ? EDGE_EXIT_EASING : 'ease-out', fill: 'forwards'
   })
   element.classList.add('is-leaving')
@@ -652,12 +829,6 @@ function removeHighlight(entry: HighlightEntry, animate = false, discard = true)
   highlightPane.hidden = highlightEntries.length === 0
 }
 
-function removeMoving(entry: MovingEntry): void {
-  const index = movingEntries.indexOf(entry)
-  if (index >= 0) movingEntries.splice(index, 1)
-  entry.parts.element.remove()
-}
-
 function replaceEdgeElement(element: HTMLElement): void {
   const frame = edgeStage.freeze(element)
   const common = commonEntries.find(entry => entry.parts.element === element)
@@ -684,14 +855,7 @@ function performLayout(): void {
     edgeStage.layout()
     return
   }
-  const statusSpace = statusBar.hidden ? 0 : statusBar.offsetHeight + (parseFloat(getComputedStyle(statusBar).marginTop) || 0)
-  root.style.setProperty('--status-space', `${statusSpace}px`)
-  pruneHighlightsToBounds()
-  const reserved = config?.danmakuScrollDirection !== 'verticalUp'
-    ? statusSpace + (!highlightPane.hidden ? highlightPane.offsetHeight + 4 : 0) : 0
-  movingLayer.style.bottom = `${reserved}px`
-  if (config?.danmakuScrollDirection === 'verticalUp') pruneStreamToBounds()
-  else reflowMovingEntries()
+  pruneStreamToBounds()
   softenLayoutMovement()
 }
 
@@ -701,18 +865,20 @@ function softenLayoutMovement(): void {
   for (const [list, flow] of listFlows) {
     const positions: FlowLayout['positions'] = new Map()
     let anchor: { previous: number; next: number } | undefined
-    let sizeChanged = false
+    let resizedAnchor: { previous: number; next: number } | undefined
+    const listTop = list.getBoundingClientRect().top
     for (const element of Array.from(list.children) as HTMLElement[]) {
-      const rect = element.getBoundingClientRect()
-      const next = { top: rect.top - flow.state.offset, width: rect.width, height: rect.height }
+      // offset* 不含单行进场 transform 和整列 translate，动态中的文字不会误报重排。
+      const next = { top: listTop + element.offsetTop, width: element.offsetWidth, height: element.offsetHeight }
       positions.set(element, next)
       const previous = flow.positions.get(element)
       if (!previous) continue
-      if (Math.abs(previous.width - next.width) > 0.5 || Math.abs(previous.height - next.height) > 0.5) sizeChanged = true
-      anchor = { previous: previous.top, next: next.top }
+      resizedAnchor = { previous: previous.top, next: next.top }
+      if (previous.width === next.width && previous.height === next.height) anchor = resizedAnchor
     }
+    anchor ??= resizedAnchor
     flow.positions = positions
-    if (!enabled || sizeChanged || !anchor) flow.state = { offset: 0, velocity: 0, acceleration: 0 }
+    if (!enabled || !anchor) flow.state = { offset: 0, velocity: 0, acceleration: 0 }
     else {
       const delta = anchor.previous - anchor.next
       // 目标没变时只保留现有轨迹，统计刷新、ResizeObserver 不再重启动画。
@@ -734,26 +900,35 @@ function advanceListMotion(dt: number): void {
 /** 超长消息放不下时只缩小这一条，字号、头像和字距按相同比例适配。 */
 function fitEntryToHeight(element: HTMLElement, availableHeight: number): void {
   if (!config || availableHeight <= 0) return
-  const baseSize = element.classList.contains('highlight-row') && !element.classList.contains('is-inline-gift')
-    ? clamp(config.fontSize * .85, 12, 22) : config.fontSize
+  const isHighlight = element.classList.contains('highlight-row')
+  const baseSize = isHighlight ? config.giftFontSize : config.fontSize
   const width = element.parentElement?.clientWidth || root.clientWidth
   const key = [baseSize, config.avatarSize, config.fansMedalScale, config.userLevelScale, config.nicknameScale,
-    config.letterSpacing, config.lineHeight, config.giftAmountScale, width, Math.floor(availableHeight)].join(':')
+    config.letterSpacing, config.lineHeight, config.giftAmountScale, config.giftAvatarSize, config.giftNicknameScale,
+    config.giftInfoScale, config.giftArtSize, config.giftEffectHeight, width, Math.floor(availableHeight)].join(':')
   if (fittedLayouts.get(element) === key) return
   fittedLayouts.set(element, key)
   const applySize = (size: number): void => {
     const scale = size / baseSize
     element.style.fontSize = `${size}px`
     element.style.setProperty('--avatar-size', `${config!.avatarSize * scale}px`)
+    if (isHighlight) {
+      element.style.setProperty('--gift-avatar-size', `${config!.giftAvatarSize * scale}px`)
+      element.style.setProperty('--gift-art-size', `${config!.giftArtSize * scale}px`)
+      element.style.setProperty('--gift-effect-height', `${config!.giftEffectHeight * scale}px`)
+    }
     element.style.setProperty('--letter-spacing', `${config!.letterSpacing * scale}px`)
     element.dataset.fitScale = scale.toFixed(3)
     // 金额作为整体缩放，窄窗口和大字号下也不把 ¥100 拆成两行。
-    const amounts = [...element.querySelectorAll<HTMLElement>('.gift-amount')]
+    const amounts = [...element.querySelectorAll<HTMLElement>('.gift-amount, .lottery-metric__amount')]
     for (const amount of amounts) amount.style.fontSize = ''
+    for (const label of element.querySelectorAll<HTMLElement>('.gift-value-label, .lottery-metric__label')) label.style.fontSize = ''
     const amountScale = Math.min(1, ...amounts.filter(amount => amount.clientWidth > 0)
       .map(amount => amount.clientWidth / Math.max(1, amount.scrollWidth)))
     if (amountScale < 1) for (const amount of amounts) {
       amount.style.fontSize = `${Math.floor(parseFloat(getComputedStyle(amount).fontSize) * amountScale * 10) / 10}px`
+      const label = amount.parentElement!.querySelector<HTMLElement>('.gift-value-label, .lottery-metric__label')
+      if (label) label.style.fontSize = amount.style.fontSize
     }
     // 徽章作为完整的一组缩放，避免长牌名把原生底图拉成两行。
     const info = element.querySelector<HTMLElement>('.info-box')
@@ -761,11 +936,15 @@ function fitEntryToHeight(element: HTMLElement, availableHeight: number): void {
       medal.style.fontSize = ''
       const style = getComputedStyle(medal)
       const availableWidth = info.clientWidth - parseFloat(style.marginRight) - 1
-      const gap = parseFloat(style.columnGap) || 0
-      const naturalWidth = [...medal.children].reduce((sum, child) => sum + child.getBoundingClientRect().width, 0) + gap * (medal.children.length - 1)
+      const naturalWidth = medal.firstElementChild!.getBoundingClientRect().width
       if (availableWidth > 0 && naturalWidth > availableWidth) {
         medal.style.fontSize = `${parseFloat(style.fontSize) * availableWidth / naturalWidth}px`
       }
+      // 长牌名只在自己的文字槽内横向收窄，等级和尾标仍按官方尺寸显示。
+      const name = medal.querySelector<HTMLElement>('.fans-medal__text')!
+      const slotWidth = name.parentElement!.clientWidth
+      const textWidth = name.offsetWidth
+      name.style.scale = textWidth > slotWidth ? `${slotWidth / textWidth} 1` : ''
     }
   }
   const height = (): number => {
@@ -774,7 +953,7 @@ function fitEntryToHeight(element: HTMLElement, availableHeight: number): void {
   }
   const fits = (): boolean => height() <= availableHeight &&
     (!element.classList.contains('highlight-row') ||
-      [...element.querySelectorAll<HTMLElement>('.highlight-row__top, .highlight-row__right')]
+      [...element.querySelectorAll<HTMLElement>('.highlight-row__top, .highlight-row__right, .gift-group-item')]
         .every(part => part.scrollWidth <= part.clientWidth + 1))
   applySize(baseSize)
   if (fits()) return
@@ -825,20 +1004,42 @@ function highlightExpiry(shownAt: number, cfg: AppConfig): number {
   if (cfg.danmakuScrollDirection === 'edge') return Infinity
   return cfg.markedTimeSec <= 0
     ? Number.POSITIVE_INFINITY
-    : shownAt + cfg.markedTimeSec * 1_000
+    : shownAt + Math.max(cfg.markedTimeSec, cfg.giftMinVisibleSec) * 1_000
 }
 
-function appendHighlight(item: PresentedGift, cfg: AppConfig): boolean {
-  const element = createHighlightRow(item.payload, cfg)
+function protectedHighlight(entry: HighlightEntry, now: number): boolean {
+  return isEdgeMode() ? edgeStage.isProtectedGift(entry.element, now)
+    : giftDisplayProtected(entry.shownAt, entry.shownAt + (motionAllowed() ? config!.motionDurationMs / motionSpeedScale(config!.speedPxPerSec) : 0), now,
+      config!.giftMinVisibleSec, entry.element.dataset.effectActive === 'true')
+}
+
+function appendHighlight(item: GiftDisplayGroup, cfg: AppConfig): boolean {
+  const element = createHighlightRow(item, cfg)
   element.dataset.giftKey = item.key
   if (isEdgeMode()) {
     if (!edgeStage.mount(element)) return false
-  } else highlightList.appendChild(element)
+  } else {
+    // 优先替换已读完的卡片；密集送礼时最旧展示让位，不等待最短展示或特效结束。
+    highlightPane.hidden = false
+    element.style.position = 'absolute'; element.style.width = '100%'; element.style.visibility = 'hidden'
+    highlightList.appendChild(element)
+    const available = Math.max(1, Math.floor(root.clientHeight * .46) - 2)
+    fitEntryToHeight(element, available)
+    const gap = parseFloat(getComputedStyle(highlightList).rowGap) || 0
+    const retained = [...highlightEntries].sort((a, b) => a.updatedAt - b.updatedAt)
+    const victims: HighlightEntry[] = []
+    while (retained.length && (retained.length >= cfg.markedTotal || element.offsetHeight + retained.reduce((sum, entry) => sum + entry.element.offsetHeight + gap, 0) > available)) {
+      const index = retained.findIndex(entry => !protectedHighlight(entry, Date.now()))
+      victims.push(...retained.splice(Math.max(0, index), 1))
+    }
+    for (const entry of victims) removeHighlight(entry)
+    element.style.position = ''; element.style.width = ''; element.style.visibility = ''
+  }
   highlightEntries.push({
     ...item,
     element,
     shownAt: Date.now(),
-    signature: JSON.stringify(item.payload),
+    signature: JSON.stringify(item.gifts.map(gift => gift.payload)),
     expiresAt: highlightExpiry(Math.max(Date.now(), item.updatedAt), cfg)
   })
   highlightPane.hidden = false
@@ -848,7 +1049,17 @@ function appendHighlight(item: PresentedGift, cfg: AppConfig): boolean {
 function syncGiftHighlights(now: number): void {
   if (!config) return
   giftRenderDirty = false
-  const items = giftPresentation.snapshot(config.giftFold)
+  const presented = giftPresentation.snapshot(config.giftFold, { mode: config.giftComboMode, fallbackMs: config.giftComboWindowSec * 1000 }, 'activity')
+  const eligible = presented.filter(item => {
+    if (hasWidgetModule(config!, 'highlight') && shouldHighlight(item.payload, config!)) return true
+    // 未达到门槛的分项短时保留，允许后续开奖或补价达到门槛。
+    if (now - item.updatedAt > 120_000) giftPresentation.discard(item.sourceIds)
+    return false
+  })
+  const visibleKeys = new Set(highlightEntries.map(entry => entry.key))
+  // 先更新已显示的卡片，再让新卡片替换；不能从同一份快照重绘刚刚撤下的旧卡。
+  const items = groupGiftDisplay(eligible, config.giftFold ? config.giftComboWindowSec * 1000 : 0)
+    .sort((a, b) => Number(!visibleKeys.has(a.key)) - Number(!visibleKeys.has(b.key)) || a.updatedAt - b.updatedAt)
   const keys = new Set(items.map(item => item.key))
   let changed = false
   for (const entry of [...highlightEntries]) {
@@ -858,18 +1069,12 @@ function syncGiftHighlights(now: number): void {
   for (const item of items) {
     const entry = highlightEntries.find(candidate => candidate.key === item.key)
     const expiresAt = highlightExpiry(Math.max(entry?.shownAt || now, item.updatedAt), config)
-    if (!isEdgeMode() && expiresAt <= now) {
+    if (!isEdgeMode() && expiresAt <= now && (!entry || !protectedHighlight(entry, now))) {
       if (entry) removeHighlight(entry, true)
       else giftPresentation.retire(item.sourceIds)
       continue
     }
-    if (!hasWidgetModule(config, 'highlight') || !shouldHighlight(item.payload, config)) {
-      if (entry) { removeHighlight(entry, false, false); changed = true }
-      // 未达到门槛的分项短时保留，允许后续开奖或补价达到门槛。
-      if (now - item.updatedAt > 120_000) giftPresentation.discard(item.sourceIds)
-      continue
-    }
-    const signature = JSON.stringify(item.payload)
+    const signature = JSON.stringify(item.gifts.map(gift => gift.payload))
     if (entry) {
       const receivedMore = item.updatedAt !== entry.updatedAt
       const updated = signature !== entry.signature || receivedMore
@@ -886,11 +1091,9 @@ function syncGiftHighlights(now: number): void {
       }
     } else {
       if (appendHighlight(item, config)) changed = true
-      else if (isEdgeMode()) giftPresentation.retire(item.sourceIds)
       else giftRenderDirty = true
     }
   }
-  if (!isEdgeMode()) for (const entry of highlightEntries.slice(0, Math.max(0, highlightEntries.length - config.markedTotal))) removeHighlight(entry)
   if (changed) { scheduleLayout(); updateContentVisibility() }
 }
 
@@ -910,6 +1113,10 @@ function appendCommon(item: PendingMessage, cfg: AppConfig): boolean {
 function replaceCommonVisual(entry: CommonEntry, cfg: AppConfig): void {
   const nextParts = createMessageRow(entry.payload, entry.count, cfg)
   if (edgeStage.has(entry.parts.element)) {
+    // 边缘消息保留原节点与停留计时，同时同步位于外层的重点样式和动画开关。
+    const spotlightClasses = new Set([...entry.parts.element.classList, ...nextParts.element.classList]
+      .filter(name => name.startsWith('chat-spotlight')))
+    for (const name of spotlightClasses) entry.parts.element.classList.toggle(name, nextParts.element.classList.contains(name))
     patchVisualChildren(entry.parts.element, nextParts.element)
     entry.parts.messageText = entry.parts.element.querySelector('.content')
     entry.parts.repeat = entry.parts.element.querySelector('.repeat-count')
@@ -919,18 +1126,6 @@ function replaceCommonVisual(entry: CommonEntry, cfg: AppConfig): void {
   nextParts.element.classList.add('is-static')
   entry.parts.element.replaceWith(nextParts.element)
   entry.parts = nextParts
-}
-
-function replaceMovingVisual(entry: MovingEntry, cfg: AppConfig): void {
-  const nextParts = createMessageRow(entry.payload, entry.count, cfg)
-  nextParts.element.classList.add('is-static')
-  nextParts.element.style.maxWidth = `${Math.max(120, movingLayer.clientWidth)}px`
-  nextParts.element.style.transform = `translate3d(${Math.round(entry.x)}px, ${Math.round(entry.y)}px, 0)`
-  entry.parts.element.replaceWith(nextParts.element)
-  entry.parts = nextParts
-  const rect = nextParts.element.getBoundingClientRect()
-  entry.width = Math.ceil(rect.width)
-  entry.height = Math.ceil(rect.height)
 }
 
 function mergeIntoActive(
@@ -953,27 +1148,13 @@ function mergeIntoActive(
     return true
   }
 
-  const moving = [...movingEntries]
-    .reverse()
-    .find((entry) => entry.key === item.key && now - entry.lastMergeAt <= windowMs)
-  if (moving) {
-    moving.count += 1
-    moving.lastMergeAt = now
-    if (moving.parts.repeat) {
-      moving.parts.repeat.textContent = `x${moving.count}`
-      moving.parts.repeat.hidden = false
-    }
-    scheduleLayout()
-    return true
-  }
   return false
 }
 
 function isAlreadyInFlight(key: string): boolean {
   return (
     pendingMessages.some((entry) => entry.key === key) ||
-    commonEntries.some((entry) => entry.key === key && !exitAnimations.has(entry.parts.element)) ||
-    movingEntries.some((entry) => entry.key === key)
+    commonEntries.some((entry) => entry.key === key && !exitAnimations.has(entry.parts.element))
   )
 }
 
@@ -1033,140 +1214,22 @@ function trimPendingDisplay(now: number): void {
   }
 }
 
-function movingCollision(
-  a: { x: number; y: number; width: number; height: number },
-  b: { x: number; y: number; width: number; height: number },
-  direction: AppConfig['danmakuScrollDirection']
-): boolean {
-  if (direction === 'horizontal') {
-    const verticalOverlap = a.y < b.y + b.height && a.y + a.height > b.y
-    const horizontalOverlap =
-      a.x < b.x + b.width + MOVING_GAP_PX &&
-      a.x + a.width + MOVING_GAP_PX > b.x
-    return verticalOverlap && horizontalOverlap
-  }
-  const horizontalOverlap = a.x < b.x + b.width && a.x + a.width > b.x
-  const verticalOverlap =
-    a.y < b.y + b.height + MOVING_GAP_PX &&
-    a.y + a.height + MOVING_GAP_PX > b.y
-  return horizontalOverlap && verticalOverlap
-}
-
-function movingLaneMetrics(
-  direction: AppConfig['danmakuScrollDirection'],
-  rowWidth: number,
-  rowHeight: number,
-  cfg: AppConfig
-): { laneCount: number; laneSize: number } {
-  if (direction === 'horizontal') {
-    const laneSize = Math.max(1, rowHeight + Math.max(0, cfg.lanePadding))
-    return { laneCount: Math.max(1, Math.floor(movingLayer.clientHeight / laneSize)), laneSize }
-  }
-  const laneSize = Math.max(220, rowWidth + Math.max(0, cfg.lanePadding) * 2)
-  return { laneCount: Math.max(1, Math.floor(movingLayer.clientWidth / laneSize)), laneSize }
-}
-
-function positionMovingElement(entry: MovingEntry): void {
-  entry.parts.element.style.transform = `translate3d(${entry.x.toFixed(2)}px, ${entry.y.toFixed(2)}px, 0)`
-  // 在完全离开边缘前淡出，不覆盖负责移动的 transform，也不改变碰撞占位。
-  const remaining = config?.danmakuScrollDirection === 'horizontal'
-    ? entry.x + entry.width : movingLayer.clientHeight - entry.y
-  const fadeDistance = Math.max(48, (config?.speedPxPerSec || 100) * EXIT_FADE_MS / 1_000)
-  entry.parts.element.style.opacity = reducedMotion.matches || config?.motionEnabled === false ? '1' : String(clamp(remaining / fadeDistance, 0, 1))
-}
-
-function spawnMoving(item: PendingMessage, cfg: AppConfig): boolean {
-  const parts = createMessageRow(item.payload, item.count, cfg)
-  parts.element.style.maxWidth = `${Math.max(120, movingLayer.clientWidth)}px`
-  movingLayer.appendChild(parts.element)
-  fitEntryToHeight(parts.element, movingLayer.clientHeight - 2)
-  const rect = parts.element.getBoundingClientRect()
-  const width = Math.max(1, Math.ceil(rect.width))
-  const height = Math.max(1, Math.ceil(rect.height))
-  const direction = cfg.danmakuScrollDirection
-  const { laneCount, laneSize } = movingLaneMetrics(direction, width, height, cfg)
-
-  for (let lane = 0; lane < laneCount; lane += 1) {
-    const x = direction === 'horizontal' ? movingLayer.clientWidth : lane * laneSize
-    const y = direction === 'horizontal' ? lane * laneSize : -height
-    const candidate = { x, y, width, height }
-    if (movingEntries.some((entry) => movingCollision(candidate, entry, direction))) continue
-    const entry: MovingEntry = {
-      ...item,
-      parts,
-      createdAt: Date.now(),
-      x,
-      y,
-      width,
-      height,
-      lane
-    }
-    movingEntries.push(entry)
-    positionMovingElement(entry)
-    return true
-  }
-
-  parts.element.remove()
-  return false
-}
-
-function reflowMovingEntries(): void {
-  if (!config || config.danmakuScrollDirection === 'verticalUp' || isEdgeMode()) return
-  const direction = config.danmakuScrollDirection
-  const byNewest = [...movingEntries].sort((a, b) => b.createdAt - a.createdAt)
-  const survivors: MovingEntry[] = []
-
-  for (const entry of byNewest) {
-    entry.parts.element.style.maxWidth = `${Math.max(120, movingLayer.clientWidth)}px`
-    fitEntryToHeight(entry.parts.element, movingLayer.clientHeight - 2)
-    const rect = entry.parts.element.getBoundingClientRect()
-    entry.width = Math.max(1, Math.ceil(rect.width))
-    entry.height = Math.max(1, Math.ceil(rect.height))
-    const { laneCount, laneSize } = movingLaneMetrics(
-      direction,
-      entry.width,
-      entry.height,
-      config
-    )
-    let placed = false
-    for (let lane = 0; lane < laneCount; lane += 1) {
-      const x = direction === 'horizontal' ? Math.min(entry.x, movingLayer.clientWidth) : lane * laneSize
-      const y = direction === 'horizontal' ? lane * laneSize : entry.y
-      const candidate = { x, y, width: entry.width, height: entry.height }
-      if (survivors.some((other) => movingCollision(candidate, other, direction))) continue
-      entry.lane = lane
-      entry.x = x
-      entry.y = y
-      positionMovingElement(entry)
-      survivors.push(entry)
-      placed = true
-      break
-    }
-    if (!placed) entry.parts.element.remove()
-  }
-
-  movingEntries.length = 0
-  movingEntries.push(...survivors.sort((a, b) => a.createdAt - b.createdAt))
-}
-
 function processIncoming(animationTs: number): void {
   if (!config || isEdgeMode() || animationTs < nextIncomingAt) return
   trimPendingDisplay(Date.now())
   if (!pendingMessages.length) return
-  const stream = config.danmakuScrollDirection === 'verticalUp'
   const averageHeight = commonEntries.length
     ? commonEntries.reduce((sum, entry) => sum + entry.parts.element.offsetHeight + config!.lanePadding, 0) / commonEntries.length
     : Math.max(config.avatarSize, config.fontSize * config.lineHeight)
   const capacity = Math.max(1, Math.floor(messagePane.clientHeight / Math.max(1, averageHeight)))
-  const count = stream ? incomingBatchSize(pendingMessages.length, capacity) : 1
+  const count = incomingBatchSize(pendingMessages.length, capacity)
   const backlogLimit = Math.max(8, count * 8)
-  if (stream && pendingMessages.length > backlogLimit) {
+  if (pendingMessages.length > backlogLimit) {
     pendingMessages.splice(0, pendingMessages.length - backlogLimit)
   }
   for (let index = 0; index < count && pendingMessages.length; index += 1) {
     const item = pendingMessages[0]!
-    if (stream) appendCommon(item, config)
-    else if (!spawnMoving(item, config)) { nextIncomingAt = animationTs + 80; return }
+    appendCommon(item, config)
     pendingMessages.shift()
   }
   nextIncomingAt = animationTs + (pendingMessages.length > 4 ? 180 : NORMAL_INCOMING_INTERVAL_MS)
@@ -1180,6 +1243,7 @@ function pruneExpired(now: number): void {
       if (edgeReadComplete(readableAt, now, config.edgeHoldSec)) removeCommon(entry, true)
     }
     for (const entry of [...highlightEntries]) {
+      if (protectedHighlight(entry, now)) continue
       if (edgeStage.isPinnedGift(entry.element)) {
         if (edgeStage.giftHoldComplete(entry.element, now)) removeHighlight(entry, true)
       } else {
@@ -1198,29 +1262,7 @@ function pruneExpired(now: number): void {
   }
   for (let index = highlightEntries.length - 1; index >= 0; index -= 1) {
     const entry = highlightEntries[index]!
-    if (entry.expiresAt <= now) removeHighlight(entry, true)
-  }
-}
-
-function advanceMoving(dt: number, cfg: AppConfig): void {
-  if (cfg.danmakuScrollDirection === 'verticalUp' || isEdgeMode() || dt <= 0) return
-  const distance = Math.max(1, cfg.speedPxPerSec) * dt
-  for (let index = movingEntries.length - 1; index >= 0; index -= 1) {
-    const entry = movingEntries[index]!
-    if (cfg.danmakuScrollDirection === 'horizontal') {
-      entry.x -= distance
-      if (entry.x + entry.width < 0) {
-        removeMoving(entry)
-        continue
-      }
-    } else {
-      entry.y += distance
-      if (entry.y > movingLayer.clientHeight) {
-        removeMoving(entry)
-        continue
-      }
-    }
-    positionMovingElement(entry)
+    if (entry.expiresAt <= now && !protectedHighlight(entry, now)) removeHighlight(entry, true)
   }
 }
 
@@ -1256,7 +1298,8 @@ function renderStatusItem(
   label.textContent = STATUS_LABELS[metric]
   value.textContent = formatStatusValue(metric, count)
   wrapper.dataset.metric = metric
-  wrapper.title = `${STATUS_LABELS[metric]}：${value.textContent}。统计本次运行在当前房间实际收到的消息。`
+  wrapper.title = `${STATUS_LABELS[metric]}：${value.textContent}。` + (metric === 'noble' ? '直播间当前贵宾数，不按日期累计。'
+    : stats.scope === 'today' ? '统计当前房间今天实际收到的消息，包含已保存的今日记录。' : '统计本次运行在当前房间实际收到的消息。')
   if (metric === 'giftValue' && stats.unknownGiftCount) wrapper.title += `另有 ${stats.unknownGiftCount} 件礼物待确认价格，确认后自动补计。`
   if (metric === 'danmakuUsers' && stats.unidentifiedChatCount) wrapper.title += `有 ${stats.unidentifiedChatCount} 条消息缺少用户 ID，人数只显示可确认的下限。`
   const diff = statDiffs.get(metric) ?? 0
@@ -1320,9 +1363,12 @@ function renderStats(): void {
     }
   }
   updateStatusVisibility()
-  statusBar.dataset.source = stats.source || 'live'
-  statusBar.title = stats.source === 'simulate' ? '测试模式：以下统计由模拟消息实际累加' : '本次运行接收统计；重连保留，不含启动前和断线期间未收到的数据'
-  unlockIndicator.hidden = isEdgeMode() || config?.clickThrough !== false
+  const scope = requiredElement('statusScope')
+  scope.textContent = stats.scope === 'session' ? '本次' : ''
+  scope.hidden = stats.scope !== 'session'
+  statusBar.title = stats.scope === 'session' ? '本次运行接收统计；重连保留，换房间重新开始'
+    : `今日 ${stats.date || ''} · 本地零点自动切换；包含已保存的今日记录，不包含未接收的消息；贵宾为当前人数`
+  unlockIndicator.hidden = config?.clickThrough !== false
   scheduleLayout()
 }
 
@@ -1338,9 +1384,7 @@ function updateStatusVisibility(): void {
 }
 
 function updateContentVisibility(): void {
-  const hasMoving = movingEntries.some(entry => entry.x < movingLayer.clientWidth &&
-    entry.x + entry.width > 0 && entry.y < movingLayer.clientHeight && entry.y + entry.height > 0)
-  const next = commonEntries.length > 0 || highlightEntries.length > 0 || hasMoving
+  const next = commonEntries.length > 0 || highlightEntries.length > 0
   if (next === contentVisible) return
   contentVisible = next
   root.classList.toggle('has-content', next)
@@ -1351,10 +1395,10 @@ function needsConfigLayout(previous: AppConfig | null, next: AppConfig): boolean
   if (!previous) return true
   const keys: (keyof AppConfig)[] = ['fontSize', 'avatarSize', 'letterSpacing', 'lineHeight',
     'fansMedalScale', 'userLevelScale', 'nicknameScale', 'motionEnabled',
-    'lanePadding', 'commonTimeSec', 'commonTotal', 'markedTimeSec', 'markedTotal',
+    'lanePadding', 'giftMessageGap', 'commonTimeSec', 'commonTotal', 'markedTimeSec', 'markedTotal',
     'markedFilterYuan', 'showFreeGifts', 'showWelcome', 'clickThrough', 'giftFold', 'danmakuScrollDirection', 'showDouyuEmoticons',
     'edgeSide', 'edgeHoldSec', 'edgeMaxVisible', 'edgeWidth', 'edgeBottomPercent', 'giftOfficialBanner', 'giftOfficialAnimation',
-    'giftLayout', 'giftAmountScale', 'edgeMessageGap', 'edgeGiftTopHoldSec', 'edgeStatusMode', 'edgeStatusPosition', 'statusFontSize', 'statusAlwaysVisible']
+    'giftAmountScale', 'giftFontSize', 'giftAvatarSize', 'giftNicknameScale', 'giftInfoScale', 'giftArtSize', 'giftEffectHeight', 'statsScope', 'giftSkinEnabled', 'giftTierEnabled', 'chatHighlightEnabled', 'chatHighlightHighEnergy', 'chatHighlightModerators', 'chatHighlightUsers', 'chatHighlightKeywords', 'chatHighlightAnimation', 'edgeMessageGap', 'edgeGiftTopHoldSec', 'edgeStatusMode', 'edgeStatusPosition', 'statusFontSize', 'statusAlwaysVisible']
   return keys.some(key => previous[key] !== next[key]) ||
     !sameModules(previous.chatModules, next.chatModules) ||
     !sameModules(previous.widgetModules, next.widgetModules) ||
@@ -1381,12 +1425,14 @@ function refreshMessageColors(
 function refreshHighlightColors(element: HTMLElement, cfg: AppConfig): void {
   const username = element.querySelector<HTMLElement>('.username')
   if (username) username.style.color = safeColor(cfg.usernameTextColor, '#56e3f9')
-  const giftName = element.querySelector<HTMLElement>('.gift-name')
-  if (giftName) giftName.style.color = safeColor(cfg.giftTextColor, '#f7b500')
+  for (const giftName of element.querySelectorAll<HTMLElement>('.gift-name')) {
+    giftName.style.color = safeColor(cfg.giftTextColor, '#f7b500')
+  }
 }
 
 function refreshExistingEntries(previous: AppConfig | null, cfg: AppConfig): void {
-  const structureChanged = previous != null && !sameModules(previous.chatModules, cfg.chatModules)
+  const structureChanged = previous != null && (!sameModules(previous.chatModules, cfg.chatModules) ||
+    (['chatHighlightEnabled', 'chatHighlightHighEnergy', 'chatHighlightModerators', 'chatHighlightUsers', 'chatHighlightKeywords', 'chatHighlightAnimation', 'motionEnabled', 'giftSkinEnabled'] as const).some(key => previous[key] !== cfg[key]))
   for (const entry of commonEntries) {
     if (exitAnimations.has(entry.parts.element)) continue
     entry.expiresAt = commonExpiry(entry.shownAt, cfg)
@@ -1394,16 +1440,16 @@ function refreshExistingEntries(previous: AppConfig | null, cfg: AppConfig): voi
     else refreshMessageColors(entry.parts.element, entry.payload, cfg)
     if (entry.parts.messageText) emoticons.render(entry.parts.messageText, entry.payload.text, cfg.showDouyuEmoticons && !isWelcome(entry.payload))
   }
-  for (const entry of movingEntries) {
-    if (structureChanged) replaceMovingVisual(entry, cfg)
-    else refreshMessageColors(entry.parts.element, entry.payload, cfg)
-    if (entry.parts.messageText) emoticons.render(entry.parts.messageText, entry.payload.text, cfg.showDouyuEmoticons && !isWelcome(entry.payload))
-  }
   for (const entry of highlightEntries) {
     if (exitAnimations.has(entry.element)) continue
-    if (previous?.giftOfficialBanner !== cfg.giftOfficialBanner || previous?.motionEnabled !== cfg.motionEnabled || previous?.giftLayout !== cfg.giftLayout) updateHighlightVisual(entry, cfg)
+    if (!previous || ['giftOfficialBanner', 'giftOfficialAnimation', 'giftSvgaEnabled', 'motionEnabled', 'giftSkinEnabled', 'giftTierEnabled', 'giftTierAnimation', 'lotteryLayout', 'lotteryShowRewards', 'lotteryShowReturn', 'lotteryShowCurrency'].some(key => previous[key as keyof AppConfig] !== cfg[key as keyof AppConfig])) updateHighlightVisual(entry, cfg)
     entry.expiresAt = highlightExpiry(Math.max(entry.shownAt, entry.updatedAt), cfg)
-    entry.element.dataset.valueTier = cfg.giftValueColors ? giftValueTier(entry.payload) : 'neutral'
+    entry.element.dataset.valueTier = cfg.giftValueColors ? giftValueTier(entry.gifts.map(gift => gift.payload)) : 'neutral'
+    if (cfg.giftValueColors) entry.element.style.removeProperty('--gift-accent')
+    else if (cfg.giftSkinEnabled) {
+      const skinColor = officialGiftColor(entry.payload.giftSkinColor)
+      if (skinColor) entry.element.style.setProperty('--gift-accent', skinColor)
+    }
     refreshHighlightColors(entry.element, cfg)
   }
 }
@@ -1415,8 +1461,9 @@ function applyConfig(next: AppConfig): void {
       (next.danmakuScrollDirection === 'edge' && previous.edgeSide !== next.edgeSide))
   if (directionChanged) clearDanmaku(true)
   config = next
+  applyMotionTheme(root, next)
   configureEdgeStages(next)
-  if (!previous || ['giftFold', 'markedTotal', 'markedTimeSec', 'markedFilterYuan', 'showFreeGifts'].some(key =>
+  if (!previous || ['giftFold', 'giftComboMode', 'giftComboWindowSec', 'giftMinVisibleSec', 'markedTotal', 'markedTimeSec', 'markedFilterYuan', 'showFreeGifts'].some(key =>
     previous[key as keyof AppConfig] !== next[key as keyof AppConfig]) ||
     !sameModules(previous.widgetModules, next.widgetModules)) giftRenderDirty = true
   if (!next.motionEnabled) for (const animation of exitAnimations.values()) animation.finish()
@@ -1426,24 +1473,34 @@ function applyConfig(next: AppConfig): void {
         (!next.showWelcome && isWelcome(payload))) pendingMessages.splice(i, 1)
   }
 
-  root.style.setProperty('--font-size', `${clamp(Number(next.fontSize) || 20, 12, 96)}px`)
+  root.style.setProperty('--font-size', `${next.fontSize}px`)
   root.style.setProperty('--avatar-size', `${clamp(Number(next.avatarSize) || 32, 16, 128)}px`)
   root.style.setProperty('--fans-medal-scale', String(next.fansMedalScale))
   root.style.setProperty('--user-level-scale', String(next.userLevelScale))
   root.style.setProperty('--nickname-scale', String(next.nicknameScale))
-  root.classList.toggle('reduce-motion', !next.motionEnabled)
   root.style.setProperty('--letter-spacing', `${clamp(Number(next.letterSpacing) || 0, 0, 12)}px`)
   root.style.setProperty('--text-line-height', String(clamp(Number(next.lineHeight) || 1.5, 1, 2.5)))
   root.style.setProperty('--edge-inset', '0px')
   root.style.setProperty('--edge-bottom-percent', `${next.edgeBottomPercent}%`)
   root.style.setProperty('--gift-opacity', String(next.giftOpacity))
-  root.style.setProperty('--gift-background', colorWithOpacity(next.danmakuBgColor, next.giftBackgroundOpacity, '#000000'))
-  root.style.setProperty('--gift-banner-opacity', String(next.giftBannerOpacity))
+  root.style.setProperty('--gift-glow', String(next.giftGlow))
+  root.style.setProperty('--gift-radius', `${next.giftRadius}px`)
+  root.style.setProperty('--gift-background', safeColor(next.danmakuBgColor, '#000000'))
+  root.style.setProperty('--gift-background-opacity', String(next.giftBackgroundOpacity))
   root.style.setProperty('--gift-amount-scale', String(next.giftAmountScale))
+  if (next.giftValueColors) root.style.removeProperty('--gift-amount-color')
+  else root.style.setProperty('--gift-amount-color', next.giftAmountColor)
+  root.style.setProperty('--gift-row-gap', `${next.giftMessageGap}px`)
+  root.style.setProperty('--gift-font-size', `${next.giftFontSize}px`)
+  root.style.setProperty('--gift-avatar-size', `${next.giftAvatarSize}px`)
+  root.style.setProperty('--gift-nickname-scale', String(next.giftNicknameScale))
+  root.style.setProperty('--gift-info-scale', String(next.giftInfoScale))
+  root.style.setProperty('--gift-art-size', `${next.giftArtSize}px`)
+  root.style.setProperty('--gift-effect-height', `${next.giftEffectHeight}px`)
   root.style.setProperty('--status-opacity', String(next.statusOpacity))
   root.style.setProperty('--status-background', colorWithOpacity(next.danmakuBgColor, next.statusBackgroundOpacity, '#000000'))
   root.style.setProperty('--status-font-size', `${next.statusFontSize}px`)
-  root.style.setProperty('--message-enter-duration', `${200 / motionSpeedScale(next.speedPxPerSec)}ms`)
+  root.style.setProperty('--message-enter-duration', `${next.motionDurationMs / motionSpeedScale(next.speedPxPerSec)}ms`)
   root.style.setProperty(
     '--row-gap',
     `${clamp(Math.round(Number(next.lanePadding) || 0), 0, 40)}px`
@@ -1452,9 +1509,12 @@ function applyConfig(next: AppConfig): void {
   root.style.setProperty('--secondary-text', safeColor(next.minorTextColor, '#bcbcbc'))
   root.style.setProperty('--username-text', safeColor(next.usernameTextColor, '#56e3f9'))
   root.style.setProperty('--gift-text', safeColor(next.giftTextColor, '#f7b500'))
+  const shadowColor = colorWithOpacity(next.textShadowColor, next.textShadowStrength, '#000000')
   root.style.setProperty(
     '--text-shadow',
-    next.textShadowColor ? `1px 1px 2px ${safeColor(next.textShadowColor, '#000000')}` : 'none'
+    next.textShadowColor && next.textShadowStrength > 0
+      ? `1px 1px 2px ${shadowColor}, 0 0 1px ${shadowColor}`
+      : 'none'
   )
   root.style.setProperty(
     '--panel-background',
@@ -1469,15 +1529,14 @@ function applyConfig(next: AppConfig): void {
   const streamMode = next.danmakuScrollDirection === 'verticalUp'
   const edgeMode = next.danmakuScrollDirection === 'edge'
   root.classList.toggle('is-stream-mode', streamMode)
-  root.classList.toggle('is-moving-mode', !streamMode && !edgeMode)
   root.classList.toggle('is-edge-mode', edgeMode)
   root.dataset.edgeSide = next.edgeSide
   root.dataset.edgeStatusPosition = next.edgeStatusPosition
   if (edgeMode && statusBar.parentElement !== edgeScene) edgeScene.prepend(statusBar)
-  else if (!edgeMode && statusBar.parentElement !== root) root.insertBefore(statusBar, movingLayer)
-  document.getElementById('dragRegion')!.hidden = edgeMode
-  root.classList.toggle('is-locked', edgeMode || next.clickThrough !== false)
-  root.classList.toggle('is-unlocked', !edgeMode && next.clickThrough === false)
+  else if (!edgeMode && statusBar.parentElement !== root) root.insertBefore(statusBar, edgeScene)
+  document.getElementById('dragRegion')!.hidden = next.clickThrough !== false
+  root.classList.toggle('is-locked', next.clickThrough !== false)
+  root.classList.toggle('is-unlocked', next.clickThrough === false)
   updateStatusVisibility()
   refreshExistingEntries(previous, next)
   // 颜色与不透明度只更新合成样式，不重排正在移动的消息。
@@ -1522,13 +1581,10 @@ function clearDanmaku(preserveGiftHistory = false): void {
   nextGiftSyncAt = 0
   for (const entry of commonEntries) entry.parts.element.remove()
   for (const entry of highlightEntries) entry.element.remove()
-  for (const entry of movingEntries) entry.parts.element.remove()
   commonEntries.length = 0
   highlightEntries.length = 0
-  movingEntries.length = 0
   messageList.replaceChildren()
   highlightList.replaceChildren()
-  movingLayer.replaceChildren()
   edgeStage.clear()
   highlightPane.hidden = true
   nextIncomingAt = 0
@@ -1537,6 +1593,7 @@ function clearDanmaku(preserveGiftHistory = false): void {
 
 window.addEventListener('resize', renderStats)
 reducedMotion.addEventListener('change', () => {
+  root.classList.toggle('reduce-motion', !motionAllowed())
   if (config) configureEdgeStages(config)
   if (reducedMotion.matches) for (const animation of exitAnimations.values()) animation.finish()
   if (config) for (const entry of highlightEntries) updateHighlightVisual(entry, config)
@@ -1588,11 +1645,12 @@ if (window.overlayApi) {
   })
   window.overlayApi.onClearDanmaku(clearDanmaku)
   window.overlayApi.onStats((nextStats) => {
+    const sameScope = stats.scope === nextStats.scope && stats.date === nextStats.date && stats.roomId === nextStats.roomId
     for (const metric of Object.keys(STATUS_LABELS) as OverlayStatusMetric[]) {
       const previous = stats[metric]
       const next = nextStats[metric]
       const diff =
-        previous != null && previous > 0 && next != null && Number.isFinite(next)
+        sameScope && previous != null && previous > 0 && next != null && Number.isFinite(next)
           ? next - previous
           : 0
       statDiffs.set(metric, diff)
@@ -1608,31 +1666,36 @@ requestAnimationFrame(function tick(animationTs: number): void {
   lastAnimationTs = animationTs
   if (!config) return
   // 系统偏好变更事件可能晚于本帧消息，入场前重新读取，避免先滑动一帧再被取消。
+  root.classList.toggle('reduce-motion', !motionAllowed())
   if (isEdgeMode()) configureEdgeStages(config)
   // 先沿旧轨迹推进到本帧，再接入新目标，避免新消息借用上一帧的时间突然加速。
   advanceListMotion(dt)
   if (isEdgeMode()) edgeStage.advance(dt)
-  for (const payload of inboundPayloads.splice(0)) enqueueDanmaku(payload)
-  if (giftRenderDirty && (isEdgeMode() || animationTs >= nextGiftSyncAt)) {
-    syncGiftHighlights(Date.now())
-    nextGiftSyncAt = animationTs + 120
-  }
-  processIncoming(animationTs)
-  pruneExpired(Date.now())
-  advanceMoving(Math.min(dt, 0.05), config)
-  for (const [element, remove] of [...completedExits]) {
-    if (!completedExits.has(element)) continue
-    completedExits.delete(element)
-    remove()
-  }
-  // 本帧插入、裁剪后立即建立位移补偿，不能先画一帧新位置、下一帧再拉回旧位置。
-  if (layoutFrame) {
-    cancelAnimationFrame(layoutFrame)
-    layoutFrame = 0
-    performLayout()
+  edgeStage.beginFrame()
+  try {
+    for (const payload of inboundPayloads.splice(0)) enqueueDanmaku(payload)
+    if (giftRenderDirty && (isEdgeMode() || animationTs >= nextGiftSyncAt)) {
+      syncGiftHighlights(Date.now())
+      nextGiftSyncAt = animationTs + 120
+    }
+    processIncoming(animationTs)
+    pruneExpired(Date.now())
+    for (const [element, remove] of [...completedExits]) {
+      if (!completedExits.has(element)) continue
+      completedExits.delete(element)
+      remove()
+    }
+    // 同一帧的插入与裁剪只布局一次，先补偿位置，再交给浏览器绘制。
+    if (layoutFrame) {
+      cancelAnimationFrame(layoutFrame)
+      layoutFrame = 0
+      performLayout()
+    }
+  } finally {
+    edgeStage.endFrame()
   }
   giftEffects.update(highlightEntries.map(entry => ({ element: entry.element, payload: entry.payload,
     ready: !exitAnimations.has(entry.element) && (!isEdgeMode() || Number.isFinite(edgeStage.readableAt(entry.element)))
-  })), config.giftOfficialAnimation && motionAllowed())
+  })), config, motionAllowed())
   updateContentVisibility()
 })

@@ -1,0 +1,54 @@
+:root {
+  --ui-fast: 120ms;
+  --ui-control: 180ms;
+  --ui-surface: 200ms;
+  --ui-ease: cubic-bezier(.2, 0, 0, 1);
+  --ui-exit: cubic-bezier(.4, 0, 1, 1);
+}
+.ui-selection { position: relative; isolation: isolate; }
+.ui-selection > button { position: relative; z-index: 1; }
+.ui-selection > .ui-selection-indicator { position: absolute; top: 0; left: 0; margin: 0; z-index: 0; pointer-events: none; border-radius: var(--selection-radius, 7px); background: var(--selection-background, #e7ecfd); box-shadow: var(--selection-shadow, none); }
+:is(.app-nav, .settings-nav, .record-filters, .history-presets).ui-selection > button:is([aria-current="page"], [aria-pressed="true"], [aria-selected="true"]) { background: transparent; box-shadow: none; }
+.ui-selection.ui-selection-line > .ui-selection-indicator { border-radius: 0; background: transparent; box-shadow: none; }
+.ui-selection-line > .ui-selection-indicator::after { content: ''; position: absolute; bottom: 0; left: 0; right: 0; height: 2px; border-radius: 1px; background: var(--accent); }
+.settings-outline.ui-selection-line button[aria-current="location"] { border-bottom-color: transparent; }
+.history-views.ui-selection-line button[aria-selected="true"]::after { content: none; }
+.ui-disclosure-body { display: flow-root; }
+button, .button, .app-nav button, .settings-nav button, .record-row, .motion-preset, .color-trigger {
+  transition: background-color var(--ui-fast) var(--ui-ease), border-color var(--ui-fast) var(--ui-ease), color var(--ui-fast) var(--ui-ease), box-shadow var(--ui-fast) var(--ui-ease);
+}
+button:active:not(:disabled) { transition-duration: 60ms; }
+.toggle-switch .slider { transition: background-color var(--ui-fast) var(--ui-ease); }
+.toggle-switch .slider::after { transition: transform var(--ui-control) var(--ui-ease), box-shadow var(--ui-fast) var(--ui-ease); }
+.toggle-switch:hover input:not(:disabled) + .slider::after { box-shadow: 0 1px 4px #1e2f4b25; }
+.toggle-switch input:active:not(:disabled) + .slider { box-shadow: 0 0 0 3px var(--accent-soft); }
+.color-trigger .chevron { transition: transform var(--ui-control) var(--ui-ease); }
+.color-trigger[aria-expanded="true"] .chevron { transform: rotate(180deg); }
+summary { cursor: pointer; }
+.disclosure-chevron { transition: transform var(--ui-control) var(--ui-ease); }
+details[open]:not([data-expanded="false"]) > summary .disclosure-chevron { transform: rotate(180deg); }
+.interaction-dialog, .color-picker[popover] {
+  opacity: 0;
+  transform: translateY(6px) scale(.985);
+  transition: opacity var(--ui-fast) var(--ui-exit), transform var(--ui-fast) var(--ui-exit), display var(--ui-fast) allow-discrete, overlay var(--ui-fast) allow-discrete;
+}
+.interaction-dialog[open], .color-picker:popover-open {
+  opacity: 1;
+  transform: none;
+  transition-duration: var(--ui-surface);
+  transition-timing-function: var(--ui-ease);
+}
+.interaction-dialog::backdrop {
+  opacity: 0;
+  transition: opacity var(--ui-fast) var(--ui-exit), display var(--ui-fast) allow-discrete, overlay var(--ui-fast) allow-discrete;
+}
+.interaction-dialog[open]::backdrop { opacity: 1; transition-duration: var(--ui-surface); transition-timing-function: var(--ui-ease); }
+@starting-style {
+  .interaction-dialog[open], .color-picker:popover-open { opacity: 0; transform: translateY(6px) scale(.985); }
+  .interaction-dialog[open]::backdrop { opacity: 0; }
+}
+.button[aria-busy="true"] { cursor: progress; }
+.button[aria-busy="true"] svg { animation: ui-working 850ms linear infinite; }
+@keyframes ui-working { to { transform: rotate(360deg); } }
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }

@@ -10,7 +10,7 @@ export function installColorPicker(): { sync: () => void; close: () => void } {
   popup.setAttribute('role', 'dialog')
   popup.setAttribute('aria-label', '颜色选择器')
   popup.hidden = true
-  popup.innerHTML = `<div class="color-picker-heading"><strong id="pickerTitle">选择颜色</strong><span>实时预览</span></div>
+  popup.innerHTML = `<div class="color-picker-heading"><strong id="pickerTitle">选择颜色</strong><span>实时生效</span></div>
     <div class="color-sv" role="slider" tabindex="0" aria-label="饱和度与亮度，使用方向键调整" aria-valuemin="0" aria-valuemax="100"><span class="color-sv-knob"></span></div>
     <input class="color-hue" type="range" min="0" max="359" step="1" aria-label="色相" />
     <div class="color-presets" aria-label="常用颜色"></div>
@@ -37,7 +37,7 @@ export function installColorPicker(): { sync: () => void; close: () => void } {
     }
   }
   const position = (): void => {
-    if (!trigger || popup.hidden) return
+    if (!trigger || !popup.matches(':popover-open')) return
     const rect = trigger.getBoundingClientRect()
     const width = popup.offsetWidth, height = popup.offsetHeight
     popup.style.left = `${Math.max(12, Math.min(innerWidth - width - 12, rect.right - width))}px`
@@ -45,8 +45,7 @@ export function installColorPicker(): { sync: () => void; close: () => void } {
     popup.style.top = `${Math.max(12, Math.min(innerHeight - height - 12, preferred))}px`
   }
   const close = (): void => {
-    if (!popup.hidden) popup.hidePopover()
-    popup.hidden = true
+    if (popup.matches(':popover-open')) popup.hidePopover()
     trigger?.setAttribute('aria-expanded', 'false')
     trigger = null; input = null; dragPointer = null
   }
@@ -79,7 +78,7 @@ export function installColorPicker(): { sync: () => void; close: () => void } {
   }
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-color-for]')) {
     button.addEventListener('click', () => {
-      if (trigger === button && !popup.hidden) { close(); return }
+      if (trigger === button && popup.matches(':popover-open')) { close(); return }
       close()
       trigger = button
       input = document.getElementById(button.dataset.colorFor!) as HTMLInputElement
@@ -124,15 +123,16 @@ export function installColorPicker(): { sync: () => void; close: () => void } {
   })
   hex.addEventListener('keydown', event => {
     if (event.key === 'Enter' && normalizeHexColor(hex.value)) {
+      event.preventDefault()
       const previous = trigger; close(); previous?.focus()
     }
   })
   popup.querySelector('#colorDone')!.addEventListener('click', () => { const previous = trigger; close(); previous?.focus() })
   document.addEventListener('pointerdown', event => {
-    if (!popup.hidden && !popup.contains(event.target as Node) && !trigger?.contains(event.target as Node)) close()
+    if (popup.matches(':popover-open') && !popup.contains(event.target as Node) && !trigger?.contains(event.target as Node)) close()
   }, true)
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !popup.hidden) { event.preventDefault(); const previous = trigger; close(); previous?.focus() }
+    if (event.key === 'Escape' && popup.matches(':popover-open')) { event.preventDefault(); event.stopPropagation(); const previous = trigger; close(); previous?.focus() }
   })
   window.addEventListener('resize', position)
   document.addEventListener('scroll', position, true)

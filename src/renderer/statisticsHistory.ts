@@ -2,6 +2,7 @@ import { localDateKey, normalizeStatisticsQuery, STATISTICS_RULES, giftAccountin
   type DailyStatistics, type StatisticsQuery, type StatisticsResult, type ChatHistoryResult } from '../shared/statistics'
 import { parseManualGiftPrice } from '../shared/manualGiftPrices'
 import type { GiftPricePatch } from '../shared/types'
+import { fadeContent, installSelectionIndicator } from './interfaceMotion'
 
 const count = (value: number): string => value.toLocaleString('zh-CN')
 const money = (value: number): string => value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -25,12 +26,15 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
   const status = document.getElementById('historyActionStatus')!
   const exportButton = document.getElementById('exportHistory') as HTMLButtonElement
   const refreshButton = document.getElementById('refreshHistory') as HTMLButtonElement
+  const clearButton = document.getElementById('clearAllHistory') as HTMLButtonElement
+  const viewButtons = [...page.querySelectorAll<HTMLButtonElement>('[data-history-view]')]
   const expanded = new Set<string>()
   let result: StatisticsResult | null = null
   let request = 0
   let signature = ''
   let savingPrice: Promise<boolean> | null = null
   let exporting = false
+  let clearing = false
   let relativeDays: number | null = null
   let view: 'daily' | 'users' | 'chats' = 'daily'
   let userPage = 0
@@ -51,12 +55,17 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
   }
   function resetPages(): void { userPage = 0; chatOffset = 0; chatSignature = ''; chatRequest++ }
   function selectView(next: typeof view): void {
+    if (next === view) return
     view = next
-    for (const button of page.querySelectorAll<HTMLButtonElement>('[data-history-view]')) {
-      button.setAttribute('aria-selected', String(button.dataset.historyView === next))
+    for (const button of viewButtons) {
+      const selected = button.dataset.historyView === next
+      button.setAttribute('aria-selected', String(selected))
+      button.tabIndex = selected ? 0 : -1
     }
     for (const [name, id] of [['daily', 'historyDailyPanel'], ['users', 'historyUsersPanel'], ['chats', 'historyChatsPanel']]) {
-      document.getElementById(id!)!.hidden = name !== next
+      const panel = document.getElementById(id!)!
+      panel.hidden = name !== next
+      if (name === next) fadeContent(panel)
     }
     if (next === 'chats') void refreshChats(true)
     if (next === 'users') renderUsers()
@@ -81,9 +90,9 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
       identity.append(name, node('span', 'history-user-id', user.userId ? `UID ${user.userId}` : '未提供 UID，无法确认同一用户'))
       row.append(identity, node('td', 'numeric', count(user.danmakuCount)))
       const value = node('td', 'numeric', `¥${money(user.giftValue)}`)
-      if (user.unknownGiftCount) value.append(node('span', 'history-pending', `${count(user.unknownGiftCount)} 件待补价`))
+      if (user.unknownGiftCount) value.append(node('span', 'history-pending', `${count(user.unknownGiftCount)} 件价格未确认`))
       const spent = node('td', 'numeric history-spending', `¥${money(user.spending)}`)
-      if (user.unknownSpendingCount) spent.append(node('span', 'history-pending', `${count(user.unknownSpendingCount)} 件消费待补价`))
+      if (user.unknownSpendingCount) spent.append(node('span', 'history-pending', `${count(user.unknownSpendingCount)} 件消费价格未确认`))
       const action = node('td'), button = node('button', 'button quiet history-expand', '弹幕')
       button.type = 'button'; button.disabled = !user.userId; button.setAttribute('aria-label', `查看 ${user.nick} 的弹幕`)
       button.addEventListener('click', () => focusUser(user.userId)); action.append(button)
@@ -239,7 +248,7 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
       row.append(identity, node('td', 'numeric', count(day.stats.danmakuCount)), node('td', 'numeric', count(day.stats.danmakuUsers)), node('td', 'numeric', count(day.stats.giftCount)))
       const value = node('td', 'numeric history-value')
       value.append(node('strong', '', `¥${money(day.stats.giftValue)}`))
-      if (day.stats.unknownGiftCount) value.append(node('span', 'history-pending', `${count(day.stats.unknownGiftCount)} 个待补价`))
+      if (day.stats.unknownGiftCount) value.append(node('span', 'history-pending', `${count(day.stats.unknownGiftCount)} 件价格未确认`))
       row.append(value)
       const actions = node('td', 'history-row-action')
       const button = node('button', 'button quiet history-expand', expanded.has(key) ? '收起' : '查看')
@@ -272,7 +281,7 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
     document.getElementById('historyChatTotal')!.textContent = count(total.chats)
     document.getElementById('historyGiftTotal')!.textContent = count(total.gifts)
     document.getElementById('historyValueTotal')!.textContent = `¥${money(total.valueFen / 100)}`
-    document.getElementById('historyValueNote')!.textContent = total.pending ? `${count(total.pending)} 个礼物待补价` : '已确认金额'
+    document.getElementById('historyValueNote')!.textContent = total.pending ? `${count(total.pending)} 件礼物价格未确认` : '已确认金额'
     document.getElementById('historyScope')!.textContent = `${new Set(next.days.map(day => day.date)).size} 天 · ${next.days.length} 条房间记录；发言人数按每一天、每个房间去重。`
     document.getElementById('historyEmpty')!.hidden = next.days.length > 0
     document.getElementById('historyTableWrap')!.hidden = !next.days.length
@@ -285,6 +294,7 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
   }
 
   async function refresh(force = false): Promise<void> {
+    if (clearing) return
     const sequence = ++request
     try {
       const next = await api.getStatistics(query())
@@ -304,7 +314,39 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
     showStatus(''); void refresh(true)
   })
   refreshButton.addEventListener('click', () => { void refresh(true) })
-  for (const button of page.querySelectorAll<HTMLButtonElement>('[data-history-view]')) button.addEventListener('click', () => selectView(button.dataset.historyView as typeof view))
+  clearButton.addEventListener('click', () => {
+    if (clearing || exporting) return
+    void (async () => {
+      clearing = true; clearButton.disabled = true; exportButton.disabled = true
+      request++; chatRequest++
+      try {
+        if (savingPrice && !await savingPrice) return
+        const cleared = await api.clearStatistics()
+        if (!cleared.canceled) {
+          expanded.clear(); signature = ''; resetPages()
+          showStatus(cleared.notice || '全部历史已清除。新消息将按当前记录设置继续保存。', Boolean(cleared.notice))
+        }
+      } catch (error) { showStatus(error instanceof Error ? error.message : String(error), true) }
+      finally { clearing = false; clearButton.disabled = false; await refresh(true) }
+    })()
+  })
+  for (const [index, button] of viewButtons.entries()) {
+    button.id = `historyView-${button.dataset.historyView}`
+    button.tabIndex = button.dataset.historyView === view ? 0 : -1
+    const panel = document.getElementById(button.getAttribute('aria-controls')!)!
+    panel.setAttribute('aria-labelledby', button.id)
+    panel.tabIndex = 0
+    button.addEventListener('click', () => selectView(button.dataset.historyView as typeof view))
+    button.addEventListener('keydown', event => {
+      const next = event.key === 'ArrowRight' ? (index + 1) % viewButtons.length
+        : event.key === 'ArrowLeft' ? (index + viewButtons.length - 1) % viewButtons.length
+          : event.key === 'Home' ? 0 : event.key === 'End' ? viewButtons.length - 1 : -1
+      if (next < 0) return
+      event.preventDefault()
+      viewButtons[next]!.focus({ preventScroll: true })
+      viewButtons[next]!.click()
+    })
+  }
   for (const input of [userFilter, keyword]) input.addEventListener('input', () => {
     if (inputTimer) clearTimeout(inputTimer)
     inputTimer = setTimeout(() => { resetPages(); if (input === keyword) void refreshChats(true); else void refresh(true) }, 280)
@@ -318,7 +360,7 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
   void api.getConfig().then(onConfig).catch(() => {})
   api.onConfig(onConfig)
   exportButton.addEventListener('click', () => {
-    if (exporting) return
+    if (exporting || clearing) return
     void (async () => {
       exporting = true; exportButton.disabled = true; exportButton.textContent = '正在导出…'
       try {
@@ -338,6 +380,8 @@ export function installStatisticsHistory(): { waitForSave: () => Promise<boolean
   const timer = setInterval(() => { if (!page.hidden && document.visibilityState === 'visible' && !savingPrice) void refresh() }, 4_000)
   window.addEventListener('pagehide', () => clearInterval(timer), { once: true })
   setRange(7)
+  installSelectionIndicator(page.querySelector<HTMLElement>('.history-views')!, '[data-history-view]', 'line')
+  installSelectionIndicator(page.querySelector<HTMLElement>('.history-presets')!)
   void refresh()
   return { waitForSave: () => savingPrice || Promise.resolve(true) }
 }

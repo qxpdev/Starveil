@@ -34,10 +34,11 @@ export function defaultOverlayBounds(area: Rectangle): Rectangle {
   return clampAndSnapOverlayBounds({ x: area.x + area.width - width, y: area.y + (area.height - height) / 2, width, height }, area)
 }
 
-/** 边缘模式占用透明的屏幕侧边带，不改写普通窗口的手动位置。 */
+/** 边缘初始位置靠屏幕侧下方，留出拖动空间；两种模式独立保存位置。 */
 export function edgeOverlayBounds(area: Rectangle, requestedWidth: number, side: 'left' | 'right'): Rectangle {
   const width = Math.round(Math.min(area.width, Math.max(OVERLAY_MIN_WIDTH, requestedWidth)))
-  return { x: side === 'left' ? area.x : area.x + area.width - width, y: area.y, width, height: area.height }
+  const height = Math.min(area.height, Math.max(640, Math.round(area.height * .78)))
+  return { x: side === 'left' ? area.x : area.x + area.width - width, y: area.y + area.height - height, width, height }
 }
 
 /** 分辨率/任务栏变化后维持相对位置，右下贴边的窗口继续贴右下边。 */

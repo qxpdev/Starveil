@@ -1,0 +1,140 @@
+/* 官网聊天栏以 66 × 19 的牌面缩放至 90%。在 16px 基准字号下，每个设计像素为 0.9px。 */
+@property --medal-unit {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0.9px;
+}
+
+.info-box > .item.fans-medal {
+  --medal-unit: 0.05625em;
+  display: inline-flex;
+  max-width: 100%;
+  font-size: calc(1em * var(--fans-medal-scale));
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: #fff;
+  text-shadow: none;
+}
+
+.info-box > .item:is(.user-level, .fans-medal) {
+  margin-right: 0.375em;
+}
+
+.fans-medal__badge {
+  --badge-width: 66;
+  --name-left: 20;
+  --name-right: 4;
+  --backdrop-width: 100%;
+  flex: none;
+  position: relative;
+  width: calc(var(--badge-width) * var(--medal-unit));
+  height: calc(19 * var(--medal-unit));
+}
+
+.fans-medal__badge.has-suffix {
+  --badge-width: 84;
+  --name-right: 26;
+  --backdrop-width: calc(100% - 12 * var(--medal-unit));
+}
+
+.fans-medal__badge:not(.super-fans):has(> .fans-medal__prefix) {
+  --name-left: 26;
+}
+
+.fans-medal__badge.super-fans {
+  --badge-width: 93;
+  --name-left: 44;
+}
+
+.fans-medal__badge.super-fans.has-suffix {
+  --badge-width: 117;
+  --backdrop-width: calc(19 * 214 / 42 * var(--medal-unit));
+  --name-right: 30;
+}
+
+.fans-medal__badge::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--backdrop-width);
+  background: var(--medal-backdrop) center / 100% 100% no-repeat;
+}
+
+.fans-medal__name {
+  position: absolute;
+  inset: 0 calc(var(--name-right) * var(--medal-unit)) 0 calc(var(--name-left) * var(--medal-unit));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(12 * var(--medal-unit));
+  transform: translateY(var(--medal-unit)) scale(0.9);
+}
+
+.fans-medal__text {
+  flex: none;
+}
+
+.fans-medal__prefix,
+.fans-medal__level,
+.fans-medal__diamond,
+.fans-medal__month {
+  position: absolute;
+  bottom: 0;
+}
+
+.fans-medal__level,
+.fans-medal__month {
+  font-size: calc(12 * var(--medal-unit));
+  line-height: 1;
+}
+
+.fans-medal__prefix {
+  left: var(--medal-unit);
+  width: calc(22 * var(--medal-unit));
+  height: calc(22 * var(--medal-unit));
+}
+
+.super-fans .fans-medal__prefix {
+  left: calc(-5 * var(--medal-unit));
+  width: calc(27 * var(--medal-unit));
+  height: calc(24 * var(--medal-unit));
+}
+
+.fans-medal__level {
+  left: var(--medal-unit);
+  width: calc(18 * var(--medal-unit));
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+/* 等级原图两套，普通牌居中，带头饰时使用描边的小号数字。 */
+.fans-medal__badge:not(.super-fans) .fans-medal__level {
+  font-size: 0;
+  background: url('./assets/fans-medal-levels.png') var(--digit-position) center /
+    6000% calc(18 * var(--medal-unit)) no-repeat;
+}
+
+.fans-medal__badge:not(.super-fans) .fans-medal__prefix + .fans-medal__level {
+  left: calc(13 * var(--medal-unit));
+  width: calc(13 * var(--medal-unit));
+  height: calc(10 * var(--medal-unit));
+  background-image: url('./assets/fans-medal-prefix-levels.png');
+  background-size: 6000% 100%;
+}
+
+.fans-medal__diamond {
+  right: 0;
+  width: calc(26 * var(--medal-unit));
+  height: calc(21 * var(--medal-unit));
+}
+
+.fans-medal__diamond.is-protected {
+  filter: grayscale(1);
+}
+
+.fans-medal__month {
+  right: 0;
+  text-shadow: -1px -1px #222, 1px -1px #222, -1px 1px #222, 1px 1px #222;
+}

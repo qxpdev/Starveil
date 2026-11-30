@@ -12,9 +12,8 @@ export function parseConfigFile(raw: string): AppConfig {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('配置文件内容不是设置对象')
   }
-  const merged = mergeConfig(parsed)
-  if (!Object.prototype.hasOwnProperty.call(parsed, 'overlayEnabled')) merged.overlayEnabled = true
-  return merged
+  // 旧版未保存显示开关时沿用开启状态，再统一执行字段迁移与校验。
+  return mergeConfig({ overlayEnabled: true, ...parsed })
 }
 
 /** 同一目录写临时文件并刷盘后原子替换，避免退出/断电留下半个 JSON。 */

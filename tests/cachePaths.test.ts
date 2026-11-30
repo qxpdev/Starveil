@@ -8,7 +8,7 @@ import { CacheManager } from '../src/main/cacheManager'
 import { removeCacheFiles, scanCacheDirectory } from '../src/main/cacheFiles'
 import { ConfigStore } from '../src/main/configStore'
 import { EmoticonService } from '../src/main/emoticonService'
-import { DEFAULT_CONFIG, mergeConfig } from '../src/shared/config'
+import { mergeConfig } from '../src/shared/config'
 
 function directory(t: TestContext): string {
   const root = mkdtempSync(join(tmpdir(), 'xingmu-path-test-'))
@@ -158,18 +158,17 @@ test('房间表情目录写入当前缓存位置，配置目录不产生重复�
 
 test('新设置保存后可完整恢复，非法透明度和停留时间限制在可用范围', t => {
   const root = directory(t), store = new ConfigStore(root)
-  const options = { giftLayout: 'card' as const, giftAmountScale: 1.5, giftOpacity: .45, giftBackgroundOpacity: .15, giftBannerOpacity: .6,
+  const options = { giftAmountScale: 1.5, giftOpacity: .45, giftBackgroundOpacity: .15,
     edgeGiftTopHoldSec: 12, edgeMessageGap: 5, edgeStatusMode: 'always' as const, edgeStatusPosition: 'bottom' as const,
     statusOpacity: .8, statusBackgroundOpacity: .3, statusFontSize: 18, cacheDirectory: join(root, 'cache-choice') }
   store.save(mergeConfig(options))
   const loaded = new ConfigStore(root).load()
   for (const [key, value] of Object.entries(options)) assert.equal(loaded[key as keyof typeof options], value)
   const limited = mergeConfig({ giftOpacity: -1, giftBackgroundOpacity: 5, statusFontSize: 100,
-    edgeGiftTopHoldSec: Infinity, edgeMessageGap: -1, giftBannerOpacity: NaN })
+    edgeGiftTopHoldSec: Infinity, edgeMessageGap: -1 })
   assert.equal(limited.giftOpacity, .05)
   assert.equal(limited.giftBackgroundOpacity, 1)
   assert.equal(limited.statusFontSize, 24)
   assert.equal(limited.edgeGiftTopHoldSec, 4)
   assert.equal(limited.edgeMessageGap, 0)
-  assert.equal(limited.giftBannerOpacity, DEFAULT_CONFIG.giftBannerOpacity)
 })

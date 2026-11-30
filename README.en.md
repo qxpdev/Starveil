@@ -4,7 +4,7 @@
 
 # Starveil · 星幕
 
-**A Douyu chat tool for Windows.** View chat, gifts and room statistics, and search locally saved messages.
+**A Douyu live companion for Windows.** Connect through a live workbench, display desktop chat, inspect gift inputs and rewards, and search locally saved history.
 
 [简体中文](README.md) · [Download for Windows](https://github.com/qxpdev/Starveil/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
@@ -14,21 +14,20 @@
 
 Also known as 星幕. Built with Electron and TypeScript for **Windows 10 / 11 x64**. The application interface is currently in Chinese.
 
-## Preview
-
-| Edge mode | Upward message flow |
-| --- | --- |
-| <img src="docs/images/edge-flow.gif" width="460" alt="Messages enter from the right, move upward and show gift totals" /> | <img src="docs/images/upward-flow.gif" width="360" alt="New chat messages smoothly move the stream upward" /> |
-
-Captured from the app using simulated messages. The dark backdrop makes the transparent overlay visible; typography, layout, opacity and motion are configurable.
-
 ## Features
 
+- A live workbench that puts room connection first, followed by daily or session statistics, recent gifts and official gameplay data status. Daily totals roll over at local midnight and restore saved records. Quick switches show their current state, and pending records have a direct review action.
+- Independent gift typography, avatar, artwork and animation sizing. Chat, gifts and status share aligned edges; official banners blend into the full card background.
+- Consistent page fades, moving selection indicators and short control transitions. Returning to a page preserves its scroll position. The workbench and settings contain no preview cards or demo messages.
+- Searchable recent interactions with a review filter and separate explanations for reward association and missing prices. Uses official Three Kingdoms, Exotic Merchant, Dream Bus and seasonal configurations.
 - Transparent windows, multiple displays, always on top, mouse passthrough and remembered positions.
-- Horizontal, vertical and edge modes with smooth nonlinear motion and adjustable speed. Respects reduced motion.
+- Upward message stream and edge modes with smooth nonlinear motion and adjustable speed. Respects reduced motion.
+- Two motion choices, smooth and minimal, with duration, intensity and number animation controls. Chat backgrounds span the full message column and all chat content is left-aligned. Message entrance and stream movement use separate coordinates.
 - Edge messages arrive immediately and move upward together. A gift can remain at the top while messages below continue moving.
 - Transparent gift rows, clear amounts and value colors. Lottery spending, received rewards and unknown prices remain distinct.
-- Douyu gift images, official banners and supported VAP animations, matched to the actual event and catalog. Unsupported animation formats fall back to images.
+- Douyu gift skins, official banners, VAP and SVGA animations with quality levels and independent controls, matched to the actual event and catalog. Unsupported animation formats fall back to images.
+- Diamond fan opening and renewal messages show subscription months and the official reference price. Reference prices are never counted as actual spending.
+- High-energy, moderator, selected-user and keyword chat highlights with separate appearance and animation controls.
 - Standard, diamond fan, meme and room emotes, with plain text fallback.
 - An optional persistent statistics bar with independent position, size and opacity.
 - Daily records, per-user gifts and recorded spending, optional chat history, and Excel export.
@@ -38,14 +37,18 @@ High-energy message text is shown only when a new event is received and Douyu re
 
 ## Getting started
 
-1. Download `Starveil-<version>-win-x64.exe` from [Releases](https://github.com/qxpdev/Starveil/releases). Node.js is not required to run it. Older releases may use the Chinese name 星幕.
-2. Check or replace the prefilled Douyu room ID, or paste a room URL, then click **启动飘屏** to start the overlay.
-3. Open **调整外观与规则** to customize it. Appearance sliders update the overlay as you drag; the **已保存** status confirms persistence after release.
+1. Download the Windows x64 portable package from [Releases](https://github.com/qxpdev/Starveil/releases). For regular use, extract the complete `.zip` once and run `星慕.exe` inside. The single `.exe` also works, with an extraction step on each launch. Node.js is not required. Older releases may use the Chinese name 星幕.
+2. Check or replace the room ID in **直播工作台**, or paste a room URL, then click **开启桌面弹幕** to start the overlay.
+3. Use **互动记录** to inspect gifts, and **设置** to customize the app. Appearance sliders update the overlay as you drag; the **已保存** status confirms persistence after release.
 4. Closing the main window minimizes the app to the system tray. Use **退出** in the tray menu to quit completely before upgrading.
 
-The initial preset uses the right screen edge, 18px text, 1.0 line height, a transparent gift background and a persistent bottom statistics bar. The overlay starts disabled; daily statistics are enabled and chat text storage is disabled. Existing saved settings take precedence.
+The initial preset uses the right screen edge, 18px text, 1.0 line height, 14px message corners, 90% gift background opacity and a persistent bottom statistics bar. One background slider controls both official banners and plain backing colors, including full transparency. The overlay starts disabled; daily statistics are enabled and chat text storage is disabled. Existing saved settings take precedence.
+
+Free gifts are excluded from new statistics, recent interactions and gift history by default. Enable **统计并记录免费礼物** under **礼物与连击 → 展示与合并** to include future gifts. Existing history is preserved, and overlay visibility remains independently controlled by **显示免费礼物**.
 
 Enable chat text storage separately if you need to review past messages. Recorded spending covers events received locally in the selected room; it cannot recover offline activity or earlier messages. Lottery rewards are recorded separately from spending.
+
+Recent interactions keep up to 160 complete groups and 5,000 raw gift events. They survive reconnecting to the same room, and clear on a room/source change or app exit. Saved history is separate. Ambiguous rounds remain unassigned. The current seasonal config for 拾月笺 has no verified prize pool, so matching requires an explicit source in the reward event. Interface icons use Lucide; viewer message content remains unchanged.
 
 ## Storage and upgrades
 
@@ -77,7 +80,7 @@ pnpm dist
 pnpm release:notes
 ```
 
-`pnpm dist` writes the Windows portable executable, a SHA-256 file and license notices to `release/`, verifies packaged dependencies and notices, and removes build intermediates. `pnpm release:notes` generates notes for the package version from the changelog.
+`pnpm dist` writes the Windows portable EXE and ZIP, their SHA-256 files and license notices to `release/`, verifies packaged dependencies and notices, and removes build intermediates. `pnpm release:notes` generates notes for the package version from the changelog.
 
 The Windows CI workflow checks and builds the app. The separate release workflow is started manually for an existing version tag and creates a **draft** with artifacts for review. See [publishing instructions](docs/PUBLISHING.md).
 

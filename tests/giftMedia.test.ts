@@ -89,7 +89,7 @@ test('超级火箭 VAP 使用实际非对半的 RGB/Alpha 矩形，不用黑色�
   assert.equal(parseVapInfo(new ArrayBuffer(0)), null)
 })
 
-test('非透明视频、损坏 box、越界矩形、VAPX、异常尺寸与超时动画回退礼物图', () => {
+test('非透明视频、损坏 box、越界矩形、不完整 VAPX、异常尺寸与超时动画回退礼物图', () => {
   assert.equal(parseVapInfo(atom('mdat', new Uint8Array(8)).buffer as ArrayBuffer), null)
   const broken = video(); new DataView(broken).setUint32(0, 4)
   assert.equal(parseVapInfo(broken), null)
@@ -100,7 +100,7 @@ test('非透明视频、损坏 box、越界矩形、VAPX、异常尺寸与超时
 })
 
 test('透明礼物底色与官方礼物条、动画开关独立保存', () => {
-  assert.equal(mergeConfig({}).giftBackgroundOpacity, 0)
+  assert.equal(mergeConfig({}).giftBackgroundOpacity, .9)
   for (const options of [{ giftOfficialBanner: true, giftOfficialAnimation: false },
     { giftOfficialBanner: false, giftOfficialAnimation: true }]) {
     const restored = mergeConfig(JSON.parse(JSON.stringify(mergeConfig(options))))

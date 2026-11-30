@@ -1,4 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ChatMessage, GiftMessage } from '../douyu/client'
 import { isKnownFreeGiftName, resolveGiftMetadata, type DouyuGiftMeta } from '../douyu/roomInfo'
@@ -25,7 +27,7 @@ interface StoredDay {
   records: { roomId: string; updatedAt: number; robotFilterModes: boolean[]; state: StatisticsState }[]
 }
 
-/** 本机日历日归档；写入时保留上一份有效备份，模拟消息不调用本存储。 */
+/** 本机日历日归档；写入时保留上一份有效备份。 */
 export class StatisticsStore {
   readonly chats: ChatHistoryStore
   private records = new Map<string, DailyRecord>()
@@ -37,27 +39,67 @@ export class StatisticsStore {
   private recoveryNotices: string[] = []
   private writeNotice: string | null = null
   private savedAt: number | null = null
+  private loadWork: Promise<void> | null = null
+  private pricingAvailable = false
+
+  /** 先原子移走所有已知历史及备份，再清空内存。失败则回滚，不留下可恢复的旧备份。 */
+  async clearAll(): Promise<{ notice?: string }> {
+    await this.load()
+    const files: string[] = []
+    for (const [directory, pattern] of [
+      [this.directory, /^\d{4}-\d{2}-\d{2}\.json(?:\.bak|\.damaged-\d+)?(?:\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp)?$/],
+      [this.chats.directory, /^\d{4}-\d{2}-\d{2}\.jsonl$/]
+    ] as const) {
+      if (existsSync(directory)) for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        if (entry.isFile() && pattern.test(entry.name)) files.push(join(directory, entry.name))
+      }
+    }
+    const staging = join(this.directory, `.cleared-${randomUUID()}`)
+    mkdirSync(staging, { recursive: true })
+    const moved: { from: string; to: string }[] = []
+    try {
+      for (const [index, file] of files.entries()) {
+        const to = join(staging, String(index))
+        renameSync(file, to); moved.push({ from: file, to })
+      }
+    } catch (error) {
+      for (const item of moved.reverse()) renameSync(item.to, item.from)
+      rmSync(staging, { recursive: true, force: true })
+      throw error
+    }
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    this.records.clear(); this.dirtyDates.clear(); this.blockedDates.clear()
+    this.chats.clearPending(); this.recoveryNotices = []; this.writeNotice = null; this.savedAt = null
+    try { rmSync(staging, { recursive: true, force: true }) }
+    catch { return { notice: `历史已清空，但部分旧文件未能删除，保留在 ${staging}，不会重新载入。` } }
+    return {}
+  }
 
   constructor(readonly directory: string, private readonly now: () => number = Date.now,
     private readonly onWriteError?: (message: string) => void) {
     this.chats = new ChatHistoryStore(join(directory, 'danmaku'), now)
   }
 
-  load(): void {
+  /** 调用方在开始接收真实消息前等待恢复；逐日异步读取，让窗口与设置先响应。 */
+  load(): Promise<void> {
+    return this.loadWork ??= this.restoreHistory()
+  }
+
+  private async restoreHistory(): Promise<void> {
     try {
-      mkdirSync(this.directory, { recursive: true })
-      const dates = [...new Set(readdirSync(this.directory).flatMap(name => {
+      await mkdir(this.directory, { recursive: true })
+      const dates = [...new Set((await readdir(this.directory)).flatMap(name => {
         const match = /^(\d{4}-\d{2}-\d{2})\.json(?:\.bak)?$/.exec(name)
         return match ? [match[1]!] : []
       }))].sort()
       for (const date of dates) {
         const file = join(this.directory, `${date}.json`)
         let restoredFrom = ''
+        let restoredRecords: DailyRecord[] = []
         for (const candidate of [file, `${file}.bak`]) {
-          if (!existsSync(candidate)) continue
           try {
-            const records = this.parseDay(readFileSync(candidate, 'utf8'), date)
-            for (const record of records) this.records.set(`${date}:${record.roomId}`, record)
+            restoredRecords = this.parseDay(await readFile(candidate, 'utf8'), date)
             restoredFrom = candidate
             break
           } catch { /* 主文件不可用时尝试备份 */ }
@@ -68,12 +110,20 @@ export class StatisticsStore {
         } else if (restoredFrom !== file) {
           try {
             // 保留损坏原件成功后才允许回写，避免覆盖唯一的排查依据。
-            if (existsSync(file)) copyFileSync(file, `${file}.damaged-${this.now()}`)
+            if (existsSync(file)) await copyFile(file, `${file}.damaged-${this.now()}`)
             this.recoveryNotices.push(`${date} 已从备份恢复。`)
             this.markDirty(date)
           } catch {
             this.blockedDates.add(date)
             this.recoveryNotices.push(`${date} 已读取备份，但无法另存损坏原件；该日新增记录暂不能保存，请检查统计目录。`)
+          }
+        }
+        // 先完成原件保护，再让调价/定时保存访问该日，避免异步复制期间提前回写。
+        for (const record of restoredRecords) {
+          this.records.set(`${date}:${record.roomId}`, record)
+          if (this.pricingAvailable && this.reprice(record)) {
+            record.updatedAt = this.now()
+            this.markDirty(date)
           }
         }
       }
@@ -109,6 +159,11 @@ export class StatisticsStore {
     return record
   }
 
+  /** 只读取指定日期与房间；不为查看今日统计创建历史文件。 */
+  dayState(roomId: string, date: string): StatisticsState | undefined {
+    return this.records.get(`${date}:${roomId}`)?.stats.exportState()
+  }
+
   recordChat(roomId: string, message: ChatMessage, filterSuspectedRobots: boolean, saveText = false): void {
     if (this.alreadyRecorded(roomId, 'chat', message.messageId)) return
     const record = this.getRecord(roomId)
@@ -121,11 +176,11 @@ export class StatisticsStore {
     this.markDirty(record.date)
   }
 
-  recordGift(roomId: string, gift: GiftMessage): void {
+  recordGift(roomId: string, gift: GiftMessage, recordFreeGifts = true): void {
     if (gift.type !== 'dgb' || gift.roomId !== roomId) return
     if (this.alreadyRecorded(roomId, 'gift', gift.messageId)) return
     const record = this.getRecord(roomId)
-    if (!record.stats.recordGift(gift)) return
+    if (!record.stats.recordGift(gift, recordFreeGifts)) return
     this.reprice(record)
     record.updatedAt = this.now()
     this.markDirty(record.date)
@@ -141,6 +196,7 @@ export class StatisticsStore {
 
   /** 已确认的平台历史价格不随以后活动变价改写；未知和手动价格仍可补齐。 */
   updatePricing(platform: ReadonlyMap<string, DouyuGiftMeta>, manual: ManualGiftPrices): void {
+    this.pricingAvailable = true
     this.platform = new Map(platform)
     this.manual = manual
     for (const record of this.records.values()) {

@@ -2,15 +2,17 @@
 import type { AppConfig, OverlayDisplayListItem } from '../shared/config'
 import type { AppearancePatch } from '../shared/appearancePreview'
 import type { UpdateCheckResult } from '../shared/updateCheck'
-import type { DanmakuPayload, OverlayStatsPayload, GiftMetadata, GiftCatalogStatus, GiftPricePatch, WindowChromeState, GiftBannerCatalog } from '../shared/types'
+import type { DanmakuPayload, OverlayStatsPayload, GiftMetadata, GiftCatalogStatus, GiftPricePatch, WindowChromeState, GiftBannerCatalog, InteractionSnapshot } from '../shared/types'
 import type { DouyuStatusPayload } from '../shared/douyuStatus'
 import type { ConfigStorageInfo, CacheInventory, CacheClearResult, CacheLocationInfo } from '../shared/storage'
 import type { EmoticonCatalog } from '../shared/emoticons'
+import type { FansMedalCatalog } from '../shared/fansMedal'
 import type { StatisticsQuery, StatisticsResult, StatisticsExportResult, ChatHistoryQuery, ChatHistoryResult } from '../shared/statistics'
 
 declare global {
   interface Window {
     overlayApi: {
+      getFansMedalCatalog: () => Promise<FansMedalCatalog>
       getEmoticonCatalog: () => Promise<EmoticonCatalog>
       onEmoticonCatalog: (cb: (catalog: EmoticonCatalog) => void) => () => void
       rendered: () => void
@@ -21,6 +23,8 @@ declare global {
       onStats: (cb: (stats: OverlayStatsPayload) => void) => () => void
     }
     settingsApi: {
+      getInteractions: () => Promise<InteractionSnapshot>
+      onInteractions: (cb: (snapshot: InteractionSnapshot) => void) => () => void
       getCacheLocation: () => Promise<CacheLocationInfo>
       chooseCacheDirectory: () => Promise<CacheLocationInfo | null>
       resetCacheDirectory: () => Promise<CacheLocationInfo>
@@ -30,6 +34,7 @@ declare global {
       clearCache: () => Promise<CacheClearResult>
       getChatHistory: (query: ChatHistoryQuery) => Promise<ChatHistoryResult>
       getStatistics: (query: StatisticsQuery) => Promise<StatisticsResult>
+      clearStatistics: () => Promise<{ canceled: boolean; notice?: string }>
       exportStatistics: (query: StatisticsQuery) => Promise<StatisticsExportResult>
       onSettingsSection: (cb: (section: string) => void) => () => void
       getGiftCatalogStatus: () => Promise<GiftCatalogStatus>
@@ -45,6 +50,8 @@ declare global {
       previewAppearance: (partial: AppearancePatch | null) => void
       openSettingsWindow: (section?: string) => Promise<boolean>
       openHomeWindow: () => Promise<boolean>
+      pageReady: () => void
+      onPageShown: (cb: () => void) => () => void
       reconnectDouyu: () => Promise<boolean>
       closeWindow: () => void
       minimizeWindow: () => void
@@ -56,6 +63,7 @@ declare global {
       onConfig: (cb: (c: AppConfig) => void) => () => void
       onDouyuStatus: (cb: (s: DouyuStatusPayload) => void) => () => void
       getAppVersion: () => Promise<string>
+      getUpdateInfo: () => Promise<UpdateCheckResult | null>
       checkUpdate: (force?: boolean) => Promise<UpdateCheckResult>
       openExternal: (url: string) => Promise<boolean>
       onUpdateInfo: (cb: (r: UpdateCheckResult) => void) => () => void

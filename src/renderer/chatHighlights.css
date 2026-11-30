@@ -1,0 +1,53 @@
+.message-row.chat-spotlight {
+  --spotlight-color: #a3e8cd;
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--gift-radius, 14px);
+  box-shadow: inset 2px 0 0 var(--spotlight-color), inset 0 0 0 1px color-mix(in srgb, var(--spotlight-color) 25%, transparent);
+  background-image: linear-gradient(105deg, color-mix(in srgb, var(--spotlight-color) 15%, transparent), transparent 72%);
+}
+.message-row.chat-spotlight--energy { --spotlight-color: #ffd48e; }
+.message-row.chat-spotlight--moderator {
+  --spotlight-color: #90def3;
+  box-shadow: none;
+}
+.message-row.chat-spotlight--user { --spotlight-color: #c9b8ff; }
+.message-row.chat-spotlight--keyword { --spotlight-color: #a3e8cd; }
+.chat-spotlight-label {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: .25em;
+  margin-right: .45em;
+  padding: .15em .5em;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--spotlight-color) 30%, transparent);
+  background: color-mix(in srgb, var(--spotlight-color) 12%, transparent);
+  color: var(--spotlight-color);
+  font-size: .65em;
+  line-height: 1.35;
+  vertical-align: .12em;
+  white-space: nowrap;
+}
+.chat-spotlight-motion::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, var(--spotlight-color) 30%, transparent) 46%, transparent 72%);
+  background-size: 250% 100%;
+  opacity: 0;
+  animation: chat-spotlight-shine 1050ms cubic-bezier(.2,.7,.25,1) 1;
+}
+@keyframes chat-spotlight-shine {
+  0% { background-position: 150% 0; opacity: 0; }
+  18% { opacity: .85; }
+  80% { opacity: .5; }
+  100% { background-position: -70% 0; opacity: 0; }
+}
+.reduce-motion .chat-spotlight-motion::after { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-spotlight-motion::after { animation: none; }
+}

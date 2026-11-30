@@ -35,7 +35,7 @@ export function installGiftPricing(onSaved: (status: GiftCatalogStatus) => void,
       const name = document.createElement('strong'); name.textContent = item.name
       const detail = document.createElement('span')
       detail.textContent = [item.id ? `${item.catalogType === 'prop' ? '道具' : '礼物'} ID ${item.id}` : '广播未提供礼物 ID', item.count ? `本次收到 ×${item.count}` : '已保存的补价',
-        item.source === 'manual' ? '手动价格' : item.source === 'platform' ? '已采用平台价格' : '等待补价'].join(' · ')
+        item.source === 'manual' ? '手动价格' : item.source === 'platform' ? '已采用平台价格' : '价格未确认'].join(' · ')
       info.append(name, detail); row.append(info)
       const actions = document.createElement('div'); actions.className = 'gift-price-actions'; row.append(actions)
       if (!/^\d{1,18}$/.test(item.id) || item.id === '0') {

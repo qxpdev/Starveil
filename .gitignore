@@ -4,7 +4,7 @@
 /out/
 /release/
 /dist/
-/resources/desktop-state.exe
+/resources/星慕.exe
 package-lock.json
 *.tsbuildinfo
 coverage/

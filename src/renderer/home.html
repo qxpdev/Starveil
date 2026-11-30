@@ -3,39 +3,89 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'" />
-    <title>Starveil · 星幕 · 斗鱼弹幕助手</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.douyucdn.cn; connect-src 'self'" />
+    <title>Starveil · 星幕 · 直播工作台</title>
     <link rel="stylesheet" href="./shell.css" />
     <link rel="stylesheet" href="./home.css" />
   </head>
   <body>
     <header id="titlebar" class="titlebar">
-      <div class="titlebar-brand"><img data-brand-icon alt="" /><span>Starveil</span><small>星幕 · 斗鱼弹幕助手</small></div>
+      <div class="titlebar-brand"><img data-brand-icon alt="" /><span>Starveil</span><small>星幕 · 直播伴侣</small></div>
       <div class="titlebar-controls">
-        <button id="winMin" class="win-btn" type="button" title="最小化" aria-label="最小化窗口"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" /></svg></button>
-        <button id="winMax" class="win-btn" type="button" title="最大化" aria-label="最大化窗口"><svg class="maximize-glyph" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" /></svg><svg class="restore-glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3h7v7M3.5 6.5h6v6h-6z" /></svg></button>
-        <button id="winClose" class="win-btn btn-close" type="button" title="关闭" aria-label="关闭窗口"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" /></svg></button>
+        <button id="winMin" class="win-btn" type="button" title="最小化" aria-label="最小化窗口"></button>
+        <button id="winMax" class="win-btn" type="button" title="最大化" aria-label="最大化窗口"></button>
+        <button id="winClose" class="win-btn btn-close" type="button" title="关闭" aria-label="关闭窗口"></button>
       </div>
     </header>
-    <main class="home-main">
-      <div class="home-heading"><div><h1>连接你的直播间</h1><p>弹幕、礼物与互动，随时看得见。</p></div><div id="connStatus" class="status-pill" role="status">未连接</div></div>
-      <div class="workspace">
-        <section class="connection-form" aria-label="直播间连接">
-          <label class="room-label" for="roomId">斗鱼房间</label>
-          <div class="room-input-wrap"><img id="homeLogo" data-brand-icon alt="房间头像" /><input id="roomId" type="text" placeholder="输入房间号或粘贴直播间链接" autocomplete="off" spellcheck="false" /></div>
-          <div class="connect-actions"><button id="toggle" type="button" class="button primary off"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 14 8-14 8Z" /></svg><span>启动飘屏</span></button><button id="reconnect" type="button" class="button">重新连接</button></div>
-          <p id="connectionDetail" aria-live="polite">填入房间后，即可开始接收实时弹幕。</p>
-          <div class="quick-setting"><label for="quickClickThrough">鼠标穿透</label><label class="toggle-switch"><input type="checkbox" id="quickClickThrough" data-config="clickThrough" aria-label="鼠标穿透" /><span class="slider"></span></label></div>
-          <div class="quick-setting"><label for="quickTopmost">窗口置顶</label><label class="toggle-switch"><input type="checkbox" id="quickTopmost" data-config="overlayAlwaysOnTop" aria-label="窗口置顶" /><span class="slider"></span></label></div>
+    <div class="home-layout">
+      <aside class="app-sidebar">
+        <div class="sidebar-heading">直播管理</div>
+        <nav class="app-nav" aria-label="主导航">
+          <button id="workbenchNav" data-home-view="workbench" aria-label="直播工作台" title="直播工作台" aria-current="page" type="button"><span data-lucide="dashboard"></span><span>直播工作台</span></button>
+          <button id="interactionsNav" data-home-view="interactions" aria-label="互动记录" title="互动记录" type="button"><span data-lucide="activity"></span><span>互动记录</span><span id="reviewBadge" class="review-badge" hidden></span></button>
+          <button id="openHistory" aria-label="历史统计" title="历史统计" type="button"><span data-lucide="history"></span><span>历史统计</span></button>
+          <div class="nav-divider"></div>
+          <button id="openSettings" aria-label="设置" title="设置" type="button"><span data-lucide="settings"></span><span>设置</span></button>
+        </nav>
+        <div class="sidebar-bottom"><div class="sidebar-room"><span>当前房间</span><strong id="sidebarRoom">尚未连接</strong><small id="sidebarSource">实时接收 · 本机记录</small></div><div class="sidebar-version"><span>Starveil <span id="appVersion"></span></span><button id="updateHint" type="button" hidden></button></div></div>
+      </aside>
+      <main class="home-main">
+        <header class="home-heading"><div><h1 id="pageTitle" tabindex="-1">直播工作台</h1><p id="pageDescription">管理直播间连接，查看直播统计与礼物记录。</p></div><div id="connStatus" class="status-pill" role="status">未连接</div></header>
+        <aside id="updateBanner" class="update-banner" hidden aria-label="新版本提示"><div><strong id="updateBannerVersion"></strong><p>查看更新内容，下载新的便携版。</p></div><button id="reviewUpdate" class="button" type="button">查看更新</button><button id="dismissUpdate" class="button quiet" type="button" aria-label="忽略这个版本">忽略</button></aside>
+        <p id="workbenchError" class="app-error" role="alert" hidden></p>
+        <section id="workbenchPanel" aria-label="直播工作台">
+            <section class="connection-form" aria-label="直播间连接">
+              <div class="section-heading"><h2><label for="roomId">斗鱼直播间</label></h2><button id="openDisplaySettings" class="text-button" type="button"><span data-lucide="settings"></span>显示设置</button></div>
+              <div class="connection-controls">
+                <div class="room-input-wrap"><img id="homeLogo" data-brand-icon alt="房间头像" /><input id="roomId" type="text" placeholder="输入房间号或粘贴直播间链接" autocomplete="off" spellcheck="false" aria-describedby="connectionDetail" /></div>
+                <div class="connect-actions"><button id="toggle" type="button" class="button primary off"><span id="toggleIcon"><span data-lucide="play"></span></span><span id="toggleLabel">开启桌面弹幕</span></button><button id="reconnect" type="button" class="button" title="重新连接直播间"><span data-lucide="refresh"></span><span>重连</span></button></div>
+              </div>
+              <p id="connectionDetail" aria-live="polite">输入房间后，开启桌面弹幕即可开始接收。</p>
+              <div class="quick-settings">
+                <div class="quick-setting"><div><label for="quickClickThrough"><span data-lucide="mouse"></span>鼠标穿透</label><small id="quickClickThroughState">操作弹幕下方的窗口</small></div><label class="toggle-switch"><input type="checkbox" id="quickClickThrough" data-config="clickThrough" aria-label="鼠标穿透" aria-describedby="quickClickThroughState" /><span class="slider"></span></label></div>
+                <div class="quick-setting"><div><label for="quickTopmost"><span data-lucide="pin"></span>窗口置顶</label><small id="quickTopmostState">弹幕保持在普通窗口上方</small></div><label class="toggle-switch"><input type="checkbox" id="quickTopmost" data-config="overlayAlwaysOnTop" aria-label="窗口置顶" aria-describedby="quickTopmostState" /><span class="slider"></span></label></div>
+              </div>
+            </section>
+          <div class="section-heading session-heading"><h2 id="statsHeading">今日统计</h2><span id="sessionScope">连接后开始记录</span></div>
+          <div class="session-metrics" aria-label="直播间接收统计">
+            <div><span><span data-lucide="users"></span>发言人数</span><strong id="statUsers">—</strong><small>按用户去重</small></div>
+            <div><span><span data-lucide="message"></span>收到弹幕</span><strong id="statChats">—</strong><small>条有效消息</small></div>
+            <div><span><span data-lucide="gift"></span>收到礼物</span><strong id="statGifts">—</strong><small>件 · 不含玩法投入</small></div>
+            <div><span><span data-lucide="coins"></span>礼物金额</span><strong id="statValue">—</strong><small id="statValueNote">按已确认价格累计</small></div>
+          </div>
+          <section class="recent-section" aria-label="近期互动">
+            <div class="section-heading"><div><h2>近期互动</h2><span id="lastMessage">等待第一条消息</span></div><div class="section-actions"><button id="reviewPending" class="text-button attention-action" type="button" hidden><span data-lucide="alert"></span><span id="reviewPendingCount"></span>待核对</button><button id="viewInteractions" class="text-button" type="button">全部记录<span data-lucide="arrow-right"></span></button></div></div>
+            <div id="recentRows" class="record-list"></div>
+            <div id="recentEmpty" class="empty-state compact"><span class="empty-icon" data-lucide="gift"></span><div><strong>暂无礼物记录</strong><p>收到礼物后，可查看数量、奖励与对应关系。</p></div><button id="focusRoom" class="text-button" type="button">连接直播间<span data-lucide="arrow-right"></span></button></div>
+          </section>
+          <details id="catalogDetails" class="catalog-section">
+            <summary><span class="catalog-title"><span data-lucide="database"></span>礼物与玩法资料</span><span id="giftPriceHint">连接后自动更新</span><span data-lucide="chevron" class="disclosure-chevron"></span></summary>
+            <div class="catalog-content"><div id="gameplaySources" class="source-list"><span>连接直播间后，将自动核对各玩法的官方资料。</span></div><button data-refresh-catalog class="text-button" type="button"><span data-lucide="refresh"></span>刷新资料</button></div>
+          </details>
         </section>
-        <section class="preview-panel" aria-label="弹幕样式示例">
-          <div class="preview-heading">弹幕预览</div>
-          <div id="stylePreview" class="preview-messages"><div class="preview-user"><span class="preview-avatar">星</span><strong>星幕用户</strong></div><p class="preview-copy">大家晚上好，今天也要开心直播。</p><div class="preview-gift">✦ 星河观众 送出 火箭 ×2</div></div>
-          <span class="preview-caption">示例内容 · 按当前外观缩小展示</span>
+        <section id="interactionsPanel" aria-label="互动记录" hidden>
+          <div class="record-scope"><span data-lucide="clock"></span><p id="recordScope">当前房间的近期记录。切换房间或退出应用后清空，长期记录请查看历史统计。</p></div>
+          <div class="record-toolbar"><label class="record-search"><span data-lucide="search"></span><input id="interactionSearch" type="search" placeholder="搜索观众、玩法或礼物" aria-label="搜索互动记录" autocomplete="off" /></label><div class="record-filters" aria-label="筛选互动记录"><button id="filterAll" type="button" aria-pressed="true">全部</button><button id="filterReview" type="button" aria-pressed="false">需核对 <span id="reviewCount">0</span></button></div></div>
+          <div id="recordResults">
+          <div class="record-list-heading"><span id="recordResultCount" aria-live="polite">0 组记录</span><span>时间 · 观众与礼物 · 金额 · 状态</span></div>
+          <div id="interactionRows" class="record-list detailed"></div>
+          <div id="interactionsEmpty" class="empty-state"><span class="empty-icon" data-lucide="activity"></span><strong id="emptyTitle">还没有互动记录</strong><p id="emptyDescription">收到礼物后，将在这里显示投入、奖励和归属状态。</p><button id="clearRecordFilters" class="button quiet" type="button" hidden>清除筛选</button></div>
+          <p class="records-footnote">保留最近 160 组；超出容量按整组移出。仅反映本机收到的消息。</p>
+          </div>
         </section>
-      </div>
-      <footer class="home-footer"><div class="meta"><div class="meta-line"><span id="appVersion"></span><span>设置自动保存</span><button id="updateHint" class="button quiet" type="button" hidden></button></div><span id="giftPriceHint">连接后自动获取斗鱼礼物价格</span></div><div class="home-footer-actions"><button id="openHistory" class="button quiet" type="button">统计历史</button><button id="openSettings" class="button" type="button">调整外观与规则<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg></button></div></footer>
-    </main>
+        <footer class="home-footer"><span>设置自动保存</span><span>仅记录本机收到的直播消息</span></footer>
+      </main>
+    </div>
+    <dialog id="interactionDetail" class="interaction-dialog" aria-labelledby="detailTitle" aria-describedby="detailStatusDescription">
+      <div class="dialog-heading"><div><span class="eyebrow">互动详情</span><h2 id="detailTitle"></h2></div><button id="closeDetail" class="icon-button" type="button" aria-label="关闭互动详情"><span data-lucide="x"></span></button></div>
+      <p id="detailViewer" class="detail-viewer"></p>
+      <div id="detailAmounts" class="detail-amounts"></div>
+      <div class="detail-status"><span id="detailStatus" class="record-status"></span><p id="detailStatusDescription"></p><p id="detailPricing"></p></div>
+      <div id="detailRewards" class="detail-rewards"></div>
+      <details class="detail-technical"><summary>查看记录依据</summary><dl id="detailFacts"></dl></details>
+      <p id="detailUpdateNote" class="muted" role="status" aria-live="polite"></p>
+      <div id="detailActions" class="dialog-actions"><button data-refresh-catalog class="button" type="button"><span data-lucide="refresh"></span>刷新礼物资料</button><button id="openGiftPricing" class="button quiet" type="button">价格设置<span data-lucide="arrow-up-right"></span></button></div>
+    </dialog>
     <script type="module" src="./home.ts"></script>
   </body>
 </html>

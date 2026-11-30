@@ -42,14 +42,24 @@ function gift(id = 'g1', count = 3, event = 'event-1') {
     giftId: id, giftName: '测试礼物', giftCount: count, giftHits: 999, nick: '观众' }
 }
 
-test('设置在重建存储实例后保留，包括零字距、禁用开关和新字体选项', (t) => {
+test('半号字号与关闭的投影写入磁盘，重启后旧描边不会重新启用', (t) => {
   const dir = directory(t)
-  const cfg = mergeConfig({ roomId: '24422', fontSize: 56, avatarSize: 64, letterSpacing: 0,
+  const file = join(dir, 'config.json')
+  writeFileSync(file, JSON.stringify({ roomId: '24422', fontSize: 56, avatarSize: 64, letterSpacing: 0,
+    overlayTextOutline: true, textShadowColor: '',
     lineHeight: 1.8, lanePadding: 0, showFreeGifts: false, overlayAlwaysOnTop: false,
-    markedTimeSec: 7, statusAlwaysVisible: false })
-  new ConfigStore(dir).save(cfg)
+    markedTimeSec: 7, statusAlwaysVisible: false }))
+  const store = new ConfigStore(dir)
+  const migrated = store.load()
+  assert.equal(migrated.textShadowColor, '#000000')
+  assert.equal(migrated.textShadowStrength, 1)
+  const cfg = mergeConfig({ ...migrated, fontSize: 21.5, textShadowColor: '' })
+  store.save(cfg)
   assert.deepEqual(new ConfigStore(dir).load(), cfg)
-  assert.equal(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')).fontSize, 56)
+  const written = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(written.fontSize, 21.5)
+  assert.equal(written.textShadowColor, '')
+  assert.equal('overlayTextOutline' in written, false)
 })
 
 test('损坏的主配置从上一份有效备份恢复，不静默归零', (t) => {
@@ -95,6 +105,7 @@ test('拒绝损坏配置结构，兼容 BOM 和旧版字段', () => {
   assert.throws(() => parseConfigFile('null'))
   assert.throws(() => parseConfigFile('[]'))
   assert.equal(parseConfigFile('\uFEFF{"fontSize":32}').fontSize, 32)
+  assert.deepEqual(parseConfigFile('{"chatModules":["medal","gifticon"]}').chatModules, ['medal'])
   assert.equal(mergeConfig({ fontSize: 200, avatarSize: 0, lineHeight: 0 }).fontSize, 96)
   assert.equal(mergeConfig({ lineHeight: 0 }).lineHeight, 1)
 })
@@ -146,7 +157,7 @@ test('缺失 UID 不伪造一个共同观众，缺失消息 ID 的独立事件�
   assert.equal(stats.snapshot().unidentifiedChatCount, 2)
 })
 
-test('重连同房间不重置统计，切换房间和模拟模式隔离统计', () => {
+test('重连同房间不重置统计，切换房间重新计数并独立去重', () => {
   const stats = new SessionStats()
   stats.begin('live:24422')
   stats.recordChat({ userId: '1', messageId: 'x' })
@@ -154,8 +165,9 @@ test('重连同房间不重置统计，切换房间和模拟模式隔离统计',
   assert.equal(stats.snapshot().danmakuCount, 1)
   stats.begin('live:5232')
   assert.equal(stats.snapshot().danmakuCount, 0)
-  stats.begin('simulate')
-  assert.equal(stats.snapshot().source, 'simulate')
+  assert.equal(stats.snapshot().danmakuUsers, 0)
+  assert.equal(stats.recordChat({ userId: '1', messageId: 'x' }), true)
+  assert.equal(stats.snapshot().danmakuCount, 1)
 })
 
 test('未知礼物先计数量，目录补齐后自动补金额且不再增加数量', () => {
@@ -289,16 +301,56 @@ test('颜色选择器往返转换不改变颜色，非法输入不变成黑色',
   assert.equal(normalizeHexColor('#12345'), null)
 })
 
-test('旧配置的字符串开关、透明度和模拟间隔统一校验', () => {
-  const config = parseConfigFile(JSON.stringify({ overlayEnabled: 'false', simulateDanmaku: 'off', filterRobotDanmaku: 'false', opacity: 'invalid', simulateIntervalMs: 'invalid', overlayEdgeSnap: 'false' }))
+test('旧配置的字符串开关和透明度统一校验', () => {
+  const config = parseConfigFile(JSON.stringify({ overlayEnabled: 'false', filterRobotDanmaku: 'false', opacity: 'invalid', overlayEdgeSnap: 'false' }))
   assert.equal(config.overlayEnabled, false)
-  assert.equal(config.simulateDanmaku, false)
   assert.equal(config.filterRobotDanmaku, false)
   assert.equal(config.overlayEdgeSnap, false)
   assert.equal(config.opacity, 1)
-  assert.equal(config.simulateIntervalMs, DEFAULT_CONFIG.simulateIntervalMs)
-  assert.equal(mergeConfig({ simulateIntervalMs: 0, opacity: 9 }).simulateIntervalMs, 200)
   assert.equal(mergeConfig({ opacity: 9 }).opacity, 1)
+})
+
+test('旧模拟配置升级后保持未连接，清除废弃字段并保留房间和外观', () => {
+  for (const simulateDanmaku of [true, 1, 'true', '1', 'on']) {
+    for (const overlayEnabled of [true, false, undefined]) {
+      const config = parseConfigFile(JSON.stringify({ roomId: '24422', fontSize: 37,
+        overlayEnabled, simulateDanmaku, simulateIntervalMs: 200 }))
+      assert.equal(config.overlayEnabled, false)
+      assert.equal(config.roomId, '24422')
+      assert.equal(config.fontSize, 37)
+      assert.equal('simulateDanmaku' in config, false)
+      assert.equal('simulateIntervalMs' in config, false)
+    }
+  }
+})
+
+test('从未启用模拟的旧配置继续沿用真实连接开关', () => {
+  for (const simulateDanmaku of [false, 0, 'false', 'off', undefined]) {
+    for (const overlayEnabled of [true, false, undefined]) {
+      const config = parseConfigFile(JSON.stringify({ overlayEnabled, simulateDanmaku, simulateIntervalMs: 0 }))
+      assert.equal(config.overlayEnabled, overlayEnabled ?? true)
+      assert.equal('simulateDanmaku' in config, false)
+      assert.equal('simulateIntervalMs' in config, false)
+    }
+  }
+  assert.equal(mergeConfig(undefined).overlayEnabled, false)
+})
+
+test('旧模拟配置保存后不再携带废弃字段，用户可重新开启真实连接且重启保留', t => {
+  const dir = directory(t)
+  const store = new ConfigStore(dir)
+  writeFileSync(store.filePath, JSON.stringify({ roomId: '24422', overlayEnabled: true,
+    simulateDanmaku: true, simulateIntervalMs: 200, fontSize: 37 }))
+  const migrated = store.load()
+  assert.equal(migrated.overlayEnabled, false)
+  store.save(mergeConfig({ ...migrated, overlayEnabled: true }))
+  const saved = JSON.parse(readFileSync(store.filePath, 'utf8'))
+  assert.equal('simulateDanmaku' in saved, false)
+  assert.equal('simulateIntervalMs' in saved, false)
+  const reloaded = new ConfigStore(dir).load()
+  assert.equal(reloaded.overlayEnabled, true)
+  assert.equal(reloaded.roomId, '24422')
+  assert.equal(reloaded.fontSize, 37)
 })
 
 test('新礼物只按实际 ID 动态补查，去重并拒绝协议分隔符注入', () => {
@@ -534,12 +586,12 @@ test('聊天来源和疑似机器人先过滤；dms=0 合法，粉丝牌房间�
   assert.equal(tryParseChat({ type: 'lt_ai_danmu', rid: '11921577', txt: 'AI 专用消息' }), null)
 })
 
-test('每日历史重启续记、跨午夜和换房隔离，旧事件不重复，缺 UID 不伪造人数', (t) => {
+test('每日历史重启续记、跨午夜和换房隔离，旧事件不重复，缺 UID 不伪造人数', async (t) => {
   const dir = directory(t)
   let now = new Date(2026, 8, 6, 23, 59, 0).getTime()
   const firstDate = localDateKey(now)
   const store = new StatisticsStore(dir, () => now)
-  store.load()
+  await store.load()
   const chat = { roomId: '11', userId: 'private-user-101', nick: '昵称不保存', text: '正文不保存', dms: '1' }
   store.recordChat('11', { ...chat, messageId: 'c1' }, true)
   store.recordChat('11', { ...chat, messageId: 'c2' }, true)
@@ -552,7 +604,7 @@ test('每日历史重启续记、跨午夜和换房隔离，旧事件不重复�
   assert.ok(raw.includes('private-user-101') && raw.includes('昵称不保存'))
   assert.ok(!raw.includes('正文不保存'), '没有打开正文记录时，仅保存查证所需的用户归属')
   const reopened = new StatisticsStore(dir, () => now)
-  reopened.load()
+  await reopened.load()
   reopened.recordChat('11', { ...chat, messageId: 'c1' }, true)
   reopened.recordChat('11', { ...chat, messageId: 'c3', userId: 'private-user-202' }, true)
   reopened.recordChat('11', { ...chat, messageId: 'c4', userId: undefined }, true)
@@ -572,11 +624,11 @@ test('每日历史重启续记、跨午夜和换房隔离，旧事件不重复�
   assert.equal(reopened.flush(), true)
 })
 
-test('历史礼物按奖励 ID 记账，补价修改和清除回算，平台历史金额不随以后涨价改写', (t) => {
+test('历史礼物按奖励 ID 记账，补价修改和清除回算，平台历史金额不随以后涨价改写', async (t) => {
   const dir = directory(t)
   let now = new Date(2026, 8, 6, 12).getTime()
   const store = new StatisticsStore(dir, () => now)
-  store.load()
+  await store.load()
   const giftEvent = { ...gift('3385', 2, 'award-event'), roomId: '11', giftCatalogType: 'prop' as const, giftName: '破局挣缚' }
   store.updatePricing(new Map([['24346', { ...meta('24346', null, '无字经书'), isLottery: true }]]), {})
   store.recordGift('11', { ...gift('24346', 20, 'lottery-event'), roomId: '11', giftCatalogType: 'gift', giftName: '无字经书' })
@@ -596,7 +648,7 @@ test('历史礼物按奖励 ID 记账，补价修改和清除回算，平台历�
   assert.equal(store.query().days[0]!.stats.giftValue, 200)
   assert.equal(store.flush(), true)
   const reopened = new StatisticsStore(dir, () => now)
-  reopened.load(); reopened.recordGift('11', giftEvent)
+  await reopened.load(); reopened.recordGift('11', giftEvent)
   assert.equal(reopened.query().days[0]!.stats.giftCount, 2)
   now += 86_400_000
   platform.get('prop:3385')!.priceYuan = 150
@@ -609,17 +661,17 @@ test('历史礼物按奖励 ID 记账，补价修改和清除回算，平台历�
   assert.equal(reopened.flush(), true)
 })
 
-test('损坏历史从有效备份恢复；无可用备份时保留原文件并明确报错', (t) => {
+test('损坏历史从有效备份恢复；无可用备份时保留原文件并明确报错', async (t) => {
   const dir = directory(t)
   const now = new Date(2026, 8, 6, 12).getTime(), date = localDateKey(now)
   const store = new StatisticsStore(dir, () => now)
-  store.load()
+  await store.load()
   const chat = { roomId: '11', nick: '观众', text: '测试', userId: '1', dms: '1' }
   store.recordChat('11', { ...chat, messageId: 'c1' }, true); store.flush()
   store.recordChat('11', { ...chat, messageId: 'c2' }, true); store.flush()
   writeFileSync(join(dir, date + '.json'), '{damaged')
   const recovered = new StatisticsStore(dir, () => now)
-  recovered.load()
+  await recovered.load()
   assert.equal(recovered.query().days[0]!.stats.danmakuCount, 1)
   assert.match(recovered.query().notice || '', /备份/)
   assert.equal(recovered.flush(), true)
@@ -627,17 +679,17 @@ test('损坏历史从有效备份恢复；无可用备份时保留原文件并�
   writeFileSync(join(dir, date + '.json'), '{original-broken')
   writeFileSync(join(dir, date + '.json.bak'), '{backup-broken')
   const broken = new StatisticsStore(dir, () => now)
-  broken.load(); broken.recordChat('11', { ...chat, messageId: 'new' }, true)
+  await broken.load(); broken.recordChat('11', { ...chat, messageId: 'new' }, true)
   assert.equal(broken.flush(), false)
   assert.match(broken.query().notice || '', /未保存|无法读取/)
   assert.equal(readFileSync(join(dir, date + '.json'), 'utf8'), '{original-broken')
 })
 
-test('统计文件写入失败不虚报成功；时间筛选拒绝不存在日期和倒置区间', (t) => {
+test('统计文件写入失败不虚报成功；时间筛选拒绝不存在日期和倒置区间', async (t) => {
   const dir = directory(t)
   const now = new Date(2026, 8, 6, 12).getTime()
   const store = new StatisticsStore(dir, () => now)
-  store.load()
+  await store.load()
   store.recordChat('11', { roomId: '11', nick: '观众', text: '测试', dms: '1' }, true)
   mkdirSync(join(dir, localDateKey(now) + '.json.bak'))
   assert.equal(store.flush(), false)
@@ -647,12 +699,12 @@ test('统计文件写入失败不虚报成功；时间筛选拒绝不存在日�
   assert.throws(() => normalizeStatisticsQuery({ roomId: '../abc' }))
 })
 
-test('单日损坏或原件无法另存时保留备份，不阻塞其他日期保存', (t) => {
+test('单日损坏或原件无法另存时保留备份，不阻塞其他日期保存', async (t) => {
   const dir = directory(t)
   let now = new Date(2026, 8, 6, 12).getTime()
   const date = localDateKey(now)
   const initial = new StatisticsStore(dir, () => now)
-  initial.load()
+  await initial.load()
   const chat = { roomId: '11', nick: '观众', text: '测试', dms: '1', userId: '1' }
   initial.recordChat('11', { ...chat, messageId: 'first' }, true)
   assert.equal(initial.flush(), true)
@@ -661,7 +713,7 @@ test('单日损坏或原件无法另存时保留备份，不阻塞其他日期�
   mkdirSync(file) // 同名目录模拟主文件无法读取、无法另存，但备份仍有效。
   const backup = readFileSync(file + '.bak', 'utf8')
   const restored = new StatisticsStore(dir, () => now)
-  restored.load()
+  await restored.load()
   assert.equal(restored.query().days[0]!.stats.danmakuCount, 1)
   assert.match(restored.query().notice || '', /无法另存/)
   restored.recordChat('11', { ...chat, messageId: 'blocked-day' }, true)
@@ -676,7 +728,7 @@ test('单日损坏或原件无法另存时保留备份，不阻塞其他日期�
 test('Excel 导出可重新读取，ID 保留文本，未知单价留空，礼物名称不能注入公式', async (t) => {
   const dir = directory(t)
   const store = new StatisticsStore(join(dir, 'stats'))
-  store.load()
+  await store.load()
   store.recordChat('11', { roomId: '11', nick: '观众', text: '测试', dms: '1', userId: '1' }, true)
   store.recordGift('11', { ...gift('00123', 3, 'g1'), roomId: '11', giftName: '=1+1' })
   store.recordGift('11', { ...gift('99999', 2, 'g2'), roomId: '11', giftName: '未知活动奖励' })
@@ -928,7 +980,7 @@ test('每日统计与正文开关独立保存，正文只保存开启后通过�
   assert.deepEqual(new ConfigStore(join(dir, 'config')).load(), config)
   assert.equal(mergeConfig(undefined).saveDanmakuHistory, false)
   const store = new StatisticsStore(join(dir, 'stats'))
-  store.load()
+  await store.load()
   const chat = { roomId: '84452', userId: '1001', nick: '同名观众', text: '完整原文 <b>也保留</b>', dms: '1' }
   store.recordChat('84452', { ...chat, messageId: 'off' }, true, false)
   store.recordChat('84452', { ...chat, messageId: 'on' }, true, true)
@@ -942,7 +994,7 @@ test('每日统计与正文开关独立保存，正文只保存开启后通过�
   assert.equal(filtered.total, 1)
   assert.equal(filtered.messages[0]!.text, chat.text)
   const reopened = new StatisticsStore(join(dir, 'stats'))
-  reopened.load()
+  await reopened.load()
   reopened.recordChat('84452', { ...chat, messageId: 'on' }, true, true)
   assert.equal((await reopened.chats.query({ user: '同名观众' })).total, 2)
   assert.equal(reopened.query({ userId: '1001' }).users[0]!.danmakuCount, 2)
@@ -953,7 +1005,7 @@ test('正文分页、日期房间与用户过滤可组合，导出完整原文�
   const dir = directory(t)
   let now = new Date(2026, 8, 7, 14).getTime()
   const store = new StatisticsStore(join(dir, 'stats'), () => now)
-  store.load()
+  await store.load()
   for (let i = 0; i < 250; i++) {
     now++
     store.recordChat('84452', { roomId: '84452', userId: '12345678901234567890', nick: '=1+1',
@@ -980,9 +1032,9 @@ test('正文分页、日期房间与用户过滤可组合，导出完整原文�
   assert.ok(sheet.autoFilter)
 })
 
-test('用户送礼归属、投入消费与奖励价值分开累计，晚到价格回填同一用户且保留历史投入价', t => {
+test('用户送礼归属、投入消费与奖励价值分开累计，晚到价格回填同一用户且保留历史投入价', async t => {
   const store = new StatisticsStore(directory(t))
-  store.load()
+  await store.load()
   store.recordChat('84452', { roomId: '84452', userId: '7', nick: '原昵称', text: '你好', dms: '1', messageId: 'chat' }, true)
   store.recordGift('84452', { ...gift('24346', 200, 'input'), roomId: '84452', userId: '7', nick: '新昵称', giftCatalogType: 'gift' })
   store.recordGift('84452', { ...gift('3382', 10, 'reward'), roomId: '84452', userId: '7', nick: '新昵称', giftCatalogType: 'prop', sourceGiftId: '24346' })
@@ -1012,14 +1064,14 @@ test('用户送礼归属、投入消费与奖励价值分开累计，晚到价�
   assert.equal(store.query({ userId: '7' }).users[0]!.spending, 100)
   assert.equal(store.flush(), true)
   const reopened = new StatisticsStore(store.directory)
-  reopened.load()
+  await reopened.load()
   assert.equal(reopened.query({ userId: '7' }).users[0]!.giftValue, 1)
   assert.equal(reopened.query({ userId: '7' }).users[0]!.spending, 100)
 })
 
-test('旧版历史保持总数并明确缺少归属，不能把旧礼物猜给新用户', t => {
+test('旧版历史保持总数并明确缺少归属，不能把旧礼物猜给新用户', async t => {
   const dir = directory(t), store = new StatisticsStore(dir)
-  store.load()
+  await store.load()
   store.recordChat('11', { roomId: '11', userId: '1', nick: '原观众', text: '历史', dms: '1' }, true)
   store.recordGift('11', { ...gift('100', 3), roomId: '11' })
   store.flush()
@@ -1029,7 +1081,7 @@ test('旧版历史保持总数并明确缺少归属，不能把旧礼物猜给�
   for (const item of raw.records[0].state.gifts) { delete item.userId; delete item.nick }
   writeFileSync(file, JSON.stringify(raw))
   const restored = new StatisticsStore(dir)
-  restored.load()
+  await restored.load()
   assert.equal(restored.query().days[0]!.stats.danmakuCount, 1)
   assert.equal(restored.query().days[0]!.stats.giftCount, 3)
   assert.equal(restored.query().days[0]!.hasLegacyDetails, true)
@@ -1088,7 +1140,7 @@ test('退场改变目标方向时阻尼不沿旧速度反冲，后续每帧向�
 
 test('弹幕导出固定查询时的文件末尾，后续同毫秒消息留到下一次导出', async t => {
   const store = new StatisticsStore(directory(t), () => new Date('2026-09-07T12:00:00+08:00').getTime())
-  store.load()
+  await store.load()
   const chat = { roomId: '84452', userId: '7', nick: '查证观众', text: '导出前', dms: '1', messageId: 'before' }
   store.recordChat('84452', chat, true, true)
   const snapshot = store.chats.read({ roomId: '84452' })
@@ -1100,10 +1152,10 @@ test('弹幕导出固定查询时的文件末尾，后续同毫秒消息留到�
   assert.equal((await store.chats.query()).total, 2)
 })
 
-test('跨日用户消费汇总保留最近昵称，不被倒序的旧日记录覆盖', t => {
+test('跨日用户消费汇总保留最近昵称，不被倒序的旧日记录覆盖', async t => {
   let now = new Date('2026-09-06T12:00:00+08:00').getTime()
   const store = new StatisticsStore(directory(t), () => now)
-  store.load()
+  await store.load()
   store.recordChat('84452', { roomId: '84452', userId: '7', nick: '旧昵称', text: '昨天', dms: '1', messageId: 'old' }, true)
   now += 86400_000
   store.recordChat('84452', { roomId: '84452', userId: '7', nick: '新昵称', text: '今天', dms: '1', messageId: 'new' }, true)

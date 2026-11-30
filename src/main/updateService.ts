@@ -1,137 +1,75 @@
-import { app, type BrowserWindow } from 'electron'
+import { app, net, type BrowserWindow } from 'electron'
 import { IPC } from '../shared/ipc'
 import { APP_NAME, GITHUB_LATEST_API } from './appMetadata'
-import {
-  compareSemver,
-  stripVersionPrefix,
-  type UpdateCheckResult
-} from '../shared/updateCheck'
+import { DEFAULT_UPDATE_REPOSITORY, parseRelease, type UpdateCheckResult } from '../shared/updateCheck'
+import type { AppConfig } from '../shared/config'
 
-/** 命中缓存最短间隔（毫秒） */
 const CACHE_MS = 60 * 60 * 1000
-/** 启动后延迟首次检测 */
-const START_DELAY_MS = 5000
-/** 后台轮询间隔 */
-const POLL_MS = 6 * 60 * 60 * 1000
-
-interface GithubLatestReleaseJson {
-  tag_name?: string
-  html_url?: string
-  assets?: { name?: string; browser_download_url?: string }[]
-}
-
-let cache: { at: number; result: UpdateCheckResult } | null = null
+let getSettings: () => Pick<AppConfig, 'updateAutoCheck' | 'updateCheckIntervalHours'> = () => ({ updateAutoCheck: true, updateCheckIntervalHours: 6 })
+let cache: UpdateCheckResult | null = null
+const pending = new Map<string, Promise<UpdateCheckResult>>()
 
 export function getCachedUpdateResult(): UpdateCheckResult | null {
-  return cache?.result ?? null
-}
-
-function chooseOpenUrl(data: GithubLatestReleaseJson): string | undefined {
-  const html = typeof data.html_url === 'string' ? data.html_url.trim() : ''
-  const assets = Array.isArray(data.assets) ? data.assets : []
-  const exe = assets.find((a) => typeof a?.name === 'string' && /\.exe$/i.test(a.name))
-  const exeUrl =
-    exe && typeof exe.browser_download_url === 'string'
-      ? exe.browser_download_url.trim()
-      : ''
-  if (exeUrl) return exeUrl
-  if (html) return html
-  return undefined
-}
-
-async function fetchLatestRelease(): Promise<{ tag: string; openUrl: string }> {
-  const res = await fetch(GITHUB_LATEST_API, {
-    signal: AbortSignal.timeout(10_000),
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': `${APP_NAME}/${app.getVersion()}`
-    }
-  })
-  if (!res.ok) {
-    throw new Error(`GitHub API ${res.status}`)
-  }
-  const data = (await res.json()) as GithubLatestReleaseJson
-  const rawTag = typeof data.tag_name === 'string' ? data.tag_name.trim() : ''
-  const tag = stripVersionPrefix(rawTag)
-  const openUrl = chooseOpenUrl(data)
-  if (!tag || !openUrl) {
-    throw new Error('Release 数据不完整')
-  }
-  return { tag, openUrl }
-}
-
-function buildResult(currentVersion: string, latestVersion: string, openUrl: string): UpdateCheckResult {
-  const hasUpdate = compareSemver(currentVersion, latestVersion) < 0
-  return {
-    ok: true,
-    currentVersion,
-    hasUpdate,
-    latestVersion,
-    openUrl,
-    checkedAt: Date.now()
-  }
+  return cache
 }
 
 export async function checkForUpdates(forceRefresh: boolean): Promise<UpdateCheckResult> {
-  const now = Date.now()
-  const currentVersion = app.getVersion()
-
-  if (!forceRefresh && cache && now - cache.at < CACHE_MS) {
-    return cache.result
-  }
-
-  try {
-    const { tag: latestVersion, openUrl } = await fetchLatestRelease()
-    const result = buildResult(currentVersion, latestVersion, openUrl)
-    cache = { at: now, result }
-    return result
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    const result: UpdateCheckResult = {
-      ok: false,
-      currentVersion,
-      hasUpdate: false,
-      checkedAt: now,
-      error: msg
+  const sourceUrl = DEFAULT_UPDATE_REPOSITORY, currentVersion = app.getVersion(), previous = getCachedUpdateResult()
+  if (!forceRefresh && previous && Date.now() - previous.checkedAt < (previous.ok ? CACHE_MS : 60_000)) return previous
+  const inFlight = pending.get(sourceUrl)
+  if (inFlight) return inFlight
+  const request = (async (): Promise<UpdateCheckResult> => {
+    let errorKind: UpdateCheckResult['errorKind'] = 'network'
+    let result: UpdateCheckResult
+    try {
+      // Electron 沿用 Windows 系统代理，避免 Node fetch 直连导致下载超时。
+      const response = await net.fetch(GITHUB_LATEST_API, {
+        signal: AbortSignal.timeout(15_000), headers: { Accept: 'application/vnd.github+json', 'User-Agent': `${APP_NAME}/${currentVersion}` }, credentials: 'omit'
+      })
+      if (!response.ok) {
+        errorKind = response.status === 404 ? 'unavailable' : response.status === 403 || response.status === 429 ? 'rate-limit' : 'network'
+        throw new Error(errorKind === 'unavailable' ? '暂时未找到可用的正式版本，请稍后重试或查看 Starveil 发布页。' : errorKind === 'rate-limit' ? 'GitHub 暂时限制请求，请稍后重试。' : `更新服务暂不可用（${response.status}）`)
+      }
+      errorKind = 'invalid'
+      result = parseRelease(await response.json(), currentVersion, sourceUrl)
+    } catch (error) {
+      result = { ...(previous?.hasUpdate ? previous : {}), ok: false, currentVersion, sourceUrl, hasUpdate: Boolean(previous?.hasUpdate), checkedAt: Date.now(), errorKind,
+        error: errorKind === 'network' ? '网络连接失败或超时，请检查网络与系统代理后重试。' : error instanceof Error ? error.message : String(error) }
     }
-    cache = { at: now, result }
+    cache = result
     return result
-  }
+  })().finally(() => pending.delete(sourceUrl))
+  pending.set(sourceUrl, request)
+  return request
 }
 
-export function pushUpdateToHome(
-  homeWin: BrowserWindow | null | undefined,
-  result: UpdateCheckResult
-): void {
+export function pushUpdateToHome(homeWin: BrowserWindow | null | undefined, result: UpdateCheckResult): void {
   if (!homeWin || homeWin.isDestroyed()) return
   homeWin.webContents.send(IPC.appUpdatePush, result)
 }
 
 export function scheduleUpdateChecks(
   getHomeWin: () => BrowserWindow | null | undefined,
-  onAfterCheck: (result: UpdateCheckResult) => void
+  onAfterCheck: (result: UpdateCheckResult) => void,
+  readSettings: typeof getSettings
 ): void {
-  const run = (force: boolean) => {
-    void checkForUpdates(force).then((r) => {
-      pushUpdateToHome(getHomeWin(), r)
-      onAfterCheck(r)
+  getSettings = readSettings
+  let lastRun = 0
+  const run = (): void => {
+    const settings = getSettings()
+    if (!settings.updateAutoCheck || Date.now() - lastRun < settings.updateCheckIntervalHours * CACHE_MS) return
+    lastRun = Date.now()
+    void checkForUpdates(false).then(result => {
+      pushUpdateToHome(getHomeWin(), result); onAfterCheck(result)
     })
   }
-
-  setTimeout(() => run(false), START_DELAY_MS)
-  setInterval(() => run(true), POLL_MS)
+  const first = setTimeout(run, 5_000), timer = setInterval(run, 60_000)
+  app.once('before-quit', () => { clearTimeout(first); clearInterval(timer) })
 }
 
 export function isAllowedExternalUrl(url: string): boolean {
   try {
     const u = new URL(url)
-    if (u.protocol !== 'https:') return false
-    const h = u.hostname.toLowerCase()
-    if (h === 'github.com' || h.endsWith('.github.com')) return true
-    if (h === 'objects.githubusercontent.com') return true
-    if (h.endsWith('.githubusercontent.com')) return true
-    return false
-  } catch {
-    return false
-  }
+    return u.protocol === 'https:' && !u.username && !u.password && (u.hostname === 'github.com' || u.hostname.endsWith('.github.com') || u.hostname.endsWith('.githubusercontent.com'))
+  } catch { return false }
 }

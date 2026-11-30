@@ -3,13 +3,15 @@ import { IPC } from '../shared/ipc'
 import type { AppConfig, OverlayDisplayListItem } from '../shared/config'
 import type { AppearancePatch } from '../shared/appearancePreview'
 import type { UpdateCheckResult } from '../shared/updateCheck'
-import type { DanmakuPayload, OverlayStatsPayload, GiftMetadata, GiftCatalogStatus, GiftPricePatch, WindowChromeState, GiftBannerCatalog } from '../shared/types'
+import type { DanmakuPayload, OverlayStatsPayload, GiftMetadata, GiftCatalogStatus, GiftPricePatch, WindowChromeState, GiftBannerCatalog, InteractionSnapshot } from '../shared/types'
 import type { DouyuStatusPayload } from '../shared/douyuStatus'
 import type { ConfigStorageInfo, CacheInventory, CacheClearResult, CacheLocationInfo } from '../shared/storage'
 import type { EmoticonCatalog } from '../shared/emoticons'
+import type { FansMedalCatalog } from '../shared/fansMedal'
 import type { StatisticsQuery, StatisticsResult, StatisticsExportResult, ChatHistoryQuery, ChatHistoryResult } from '../shared/statistics'
 
 contextBridge.exposeInMainWorld('overlayApi', {
+  getFansMedalCatalog: (): Promise<FansMedalCatalog> => ipcRenderer.invoke(IPC.fansMedalCatalogGet),
   getEmoticonCatalog: (): Promise<EmoticonCatalog> => ipcRenderer.invoke(IPC.emoticonCatalogGet),
   onEmoticonCatalog(cb: (catalog: EmoticonCatalog) => void): () => void {
     const handler = (_: Electron.IpcRendererEvent, catalog: EmoticonCatalog): void => cb(catalog)
@@ -45,6 +47,12 @@ contextBridge.exposeInMainWorld('overlayApi', {
 })
 
 contextBridge.exposeInMainWorld('settingsApi', {
+  getInteractions: (): Promise<InteractionSnapshot> => ipcRenderer.invoke(IPC.interactionsGet),
+  onInteractions(cb: (snapshot: InteractionSnapshot) => void): () => void {
+    const handler = (_: Electron.IpcRendererEvent, snapshot: InteractionSnapshot): void => cb(snapshot)
+    ipcRenderer.on(IPC.interactionsPush, handler)
+    return () => ipcRenderer.removeListener(IPC.interactionsPush, handler)
+  },
   getCacheLocation: (): Promise<CacheLocationInfo> => ipcRenderer.invoke(IPC.cacheLocation),
   chooseCacheDirectory: (): Promise<CacheLocationInfo | null> => ipcRenderer.invoke(IPC.cacheChooseDirectory),
   resetCacheDirectory: (): Promise<CacheLocationInfo> => ipcRenderer.invoke(IPC.cacheResetDirectory),
@@ -54,6 +62,7 @@ contextBridge.exposeInMainWorld('settingsApi', {
   clearCache: (): Promise<CacheClearResult> => ipcRenderer.invoke(IPC.cacheClear),
   getChatHistory: (query: ChatHistoryQuery): Promise<ChatHistoryResult> => ipcRenderer.invoke(IPC.statisticsChats, query),
   getStatistics: (query: StatisticsQuery): Promise<StatisticsResult> => ipcRenderer.invoke(IPC.statisticsQuery, query),
+  clearStatistics: (): Promise<{ canceled: boolean; notice?: string }> => ipcRenderer.invoke(IPC.statisticsClear),
   exportStatistics: (query: StatisticsQuery): Promise<StatisticsExportResult> => ipcRenderer.invoke(IPC.statisticsExport, query),
   onSettingsSection(cb: (section: string) => void): () => void {
     const handler = (_: Electron.IpcRendererEvent, section: string): void => cb(section)
@@ -84,6 +93,12 @@ contextBridge.exposeInMainWorld('settingsApi', {
   listDisplays: (): Promise<OverlayDisplayListItem[]> => ipcRenderer.invoke(IPC.displayList),
   openSettingsWindow: (section?: string): Promise<boolean> => ipcRenderer.invoke(IPC.windowOpenSettings, section),
   openHomeWindow: (): Promise<boolean> => ipcRenderer.invoke(IPC.windowOpenHome),
+  pageReady: (): void => ipcRenderer.send(IPC.mainPageReady),
+  onPageShown(cb: () => void): () => void {
+    const handler = (): void => cb()
+    ipcRenderer.on(IPC.mainPageShown, handler)
+    return () => ipcRenderer.removeListener(IPC.mainPageShown, handler)
+  },
   reconnectDouyu: (): Promise<boolean> => ipcRenderer.invoke(IPC.douyuReconnect),
   closeWindow: (): void => ipcRenderer.send(IPC.windowClose),
   minimizeWindow: (): void => ipcRenderer.send(IPC.windowMinimize),
@@ -109,6 +124,7 @@ contextBridge.exposeInMainWorld('settingsApi', {
     return () => ipcRenderer.removeListener(IPC.douyuStatus, handler)
   },
   getAppVersion: (): Promise<string> => ipcRenderer.invoke(IPC.appGetVersion),
+  getUpdateInfo: (): Promise<UpdateCheckResult | null> => ipcRenderer.invoke(IPC.appGetUpdate),
   checkUpdate: (force?: boolean): Promise<UpdateCheckResult> =>
     ipcRenderer.invoke(IPC.appCheckUpdate, Boolean(force)),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke(IPC.appOpenExternal, url),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { advanceFlowMotion, retargetFlowMotion, type MotionState } from '../src/shared/motion'
+import { advanceFlowMotion, retargetFlowMotion, motionDistance, type MotionState } from '../src/shared/motion'
 
 const rest = (): MotionState => ({ offset: 0, velocity: 0, acceleration: 0 })
 
@@ -111,4 +111,35 @@ test('无效时间不污染运动状态，长时间挂起恢复后限制单帧�
   const state = retargetFlowMotion(rest(), 100)
   for (const dt of [0, -1, NaN, Infinity]) assert.equal(advanceFlowMotion(state, dt), state)
   assert.deepEqual(advanceFlowMotion(state, 5), advanceFlowMotion(state, .1))
+})
+
+test('连续子像素重排保持实际位置，不将高缩放字体的细小变化累积成跳动', () => {
+  let state = run(retargetFlowMotion(rest(), 60), .08)
+  let target = 300
+  for (const delta of [.25, .375, -.125, .1, -.4, .0625]) {
+    const position = target + state.offset
+    const previous = state
+    target -= delta
+    state = retargetFlowMotion(state, delta)
+    assert.ok(Math.abs(target + state.offset - position) < 1e-10)
+    assert.equal(state.velocity, previous.velocity)
+    assert.equal(state.acceleration, previous.acceleration)
+    state = advanceFlowMotion(state, 1 / 144)
+  }
+  assert.deepEqual(run(state, 1), rest())
+})
+
+test('不合法布局差值不会污染正在进行的动画', () => {
+  const state = run(retargetFlowMotion(rest(), 48), .05)
+  for (const delta of [NaN, Infinity, -Infinity, 0]) assert.equal(retargetFlowMotion(state, delta), state)
+})
+
+test('进退场幅度受控，最高强度也只短距离移动，坏配置使用安全默认值', () => {
+  assert.ok(Math.abs(motionDistance(.2) - 2.4) < 1e-10)
+  assert.ok(Math.abs(motionDistance(.65) - 7.8) < 1e-10)
+  assert.equal(motionDistance(1.5), 14)
+  for (const intensity of [-100, 0, .2, 1, 10, 1000, NaN, Infinity]) {
+    assert.ok(motionDistance(intensity) >= 2 && motionDistance(intensity) <= 14)
+  }
+  assert.equal(motionDistance(NaN), motionDistance())
 })

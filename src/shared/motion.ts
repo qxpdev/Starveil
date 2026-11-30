@@ -4,9 +4,15 @@ export function motionSpeedScale(speedPercent = 100): number {
   return Math.min(320, Math.max(40, Number.isFinite(speedPercent) ? speedPercent : 100)) / 100
 }
 
-/** 重排只改变目标，延续当前速度和加速度；方向反转时消除背向惯性。 */
+/** 文字只做短距离衔接；幅度增大也不横跨窗口或缩放字形。 */
+export function motionDistance(intensity = 0.65): number {
+  return Math.min(14, Math.max(2, 12 * (Number.isFinite(intensity) ? intensity : 0.65)))
+}
+
+/** 重排只改变目标；方向反转时消除背向惯性。 */
 export function retargetFlowMotion(state: MotionState, delta: number): MotionState {
-  if (Math.abs(delta) <= 0.5) return state
+  // 子像素高度会随缩放、字体和图片加载累积；丢掉每次小于半像素的目标变化会产生台阶。
+  if (!Number.isFinite(delta) || Math.abs(delta) < 1e-6) return state
   const offset = state.offset + delta
   if (!offset || offset * state.velocity > 0 || (!state.velocity && offset * state.acceleration > 0)) {
     return { offset, velocity: 0, acceleration: 0 }
@@ -15,7 +21,7 @@ export function retargetFlowMotion(state: MotionState, delta: number): MotionSta
 }
 
 /**
- * 三阶临界阻尼的解析解：从静止柔和加速，中段推进，末段减速贴合。
+ * 平滑使用三阶临界阻尼，按真实时间推进。
  * 连续插入保留位置、速度和加速度，不把每次重排变成一次急起步。
  */
 export function advanceFlowMotion(state: MotionState, dt: number, speedPercent = 100): MotionState {

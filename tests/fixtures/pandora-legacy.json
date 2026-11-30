@@ -1,0 +1,28 @@
+{
+  "data": {
+    "22629": {
+      "giftPrice": 100,
+      "ratio": {
+        "10": {
+          "award": [
+            {
+              "pid": 2291,
+              "webPic": "https://gfs-op.douyucdn.cn/dygift/2019/11/06/a6e45817397b0d37b221cf16d19f850d.png",
+              "appPic": "https://gfs-op.douyucdn.cn/dygift/2019/11/06/884573133624bb99078baee9786e15d8.png/rs144",
+              "webGifPic": "https://gfs-op.douyucdn.cn/dygift/2019/11/06/b4c609160dcf514f98d5c4e0ebaa26f4.gif",
+              "appGifPic": "https://gfs-op.douyucdn.cn/dygift/2019/11/06/f314ef199194220c51c6c92c609ddb1c.gif",
+              "name": "浪漫花束",
+              "num": 1,
+              "value": 20,
+              "intimacy": 20,
+              "ratio": 8770000
+            }
+          ]
+        }
+      },
+      "giftName": "潘多拉魔盒",
+      "giftPic": "https://gfs-op.douyucdn.cn/dygift/2022/10/21/fef9c5547b724312f37aa6237bfea80f.png"
+    }
+  },
+  "error": 0
+}

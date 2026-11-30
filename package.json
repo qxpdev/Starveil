@@ -1,8 +1,8 @@
 {
   "name": "starveil",
-  "version": "1.10.4",
+  "version": "1.17.2",
   "private": true,
-  "description": "Starveil · A transparent Douyu chat, gift and stats overlay for Windows",
+  "description": "星慕",
   "homepage": "https://github.com/qxpdev/Starveil#readme",
   "repository": {
     "type": "git",
@@ -13,7 +13,9 @@
   },
   "main": "out/main/index.js",
   "type": "module",
-  "os": ["win32"],
+  "os": [
+    "win32"
+  ],
   "packageManager": "pnpm@9.15.9",
   "engines": {
     "node": ">=20"
@@ -40,13 +42,15 @@
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8",
     "electron-vite": "^2.3.0",
+    "lucide": "1.48.0",
+    "svga": "2.1.1",
     "typescript": "~5.7.2",
     "vite": "^5.4.11"
   },
   "build": {
     "appId": "com.douyu.danmaku.overlay",
-    "productName": "Starveil",
-    "artifactName": "${productName}-${version}-win-${arch}.${ext}",
+    "productName": "星慕",
+    "artifactName": "Starveil-${version}-win-${arch}.${ext}",
     "directories": {
       "output": "release/.build",
       "buildResources": "resources"
@@ -60,34 +64,44 @@
       {
         "from": "node_modules/archiver-utils",
         "to": "node_modules/archiver-utils",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "node_modules/archiver-utils/node_modules/readable-stream",
         "to": "node_modules/archiver-utils/node_modules/readable-stream",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "node_modules/zip-stream/node_modules/archiver-utils",
         "to": "node_modules/zip-stream/node_modules/archiver-utils",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "node_modules/archiver/node_modules/archiver-utils",
         "to": "node_modules/archiver/node_modules/archiver-utils",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "node_modules/archiver/node_modules/archiver-utils/node_modules/readable-stream",
         "to": "node_modules/archiver/node_modules/archiver-utils/node_modules/readable-stream",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "afterPack": "scripts/verify-packaged-dependencies.cjs",
     "extraResources": [
       {
-        "from": "resources/desktop-state.exe",
-        "to": "desktop-state.exe"
+        "from": "resources/星慕.exe",
+        "to": "星慕.exe"
       },
       {
         "from": "resources/icon.png",
@@ -98,10 +112,11 @@
       "unpackDirName": true
     },
     "win": {
-      "executableName": "Starveil",
+      "executableName": "星慕",
       "icon": "resources/icon.ico",
       "target": [
-        "portable"
+        "portable",
+        "zip"
       ]
     }
   },

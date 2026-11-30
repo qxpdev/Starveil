@@ -4,8 +4,10 @@ import { isKnownFreeGiftName, resolveGiftMetadata, type DouyuGiftMeta } from '..
 import type { GiftCatalogType, OverlayStatsPayload } from '../shared/types'
 import { emptyChatExclusions, type ChatExclusions, type ChatExclusionReason } from '../shared/chatPolicy'
 import { giftCatalogKey } from '../shared/giftMetadata'
+import { isFreeGift } from '../shared/freeGifts'
 
 export interface GiftBucket {
+  skipIfFree?: boolean
   giftId?: string
   fallbackGiftId?: string
   giftCatalogType?: GiftCatalogType
@@ -85,15 +87,17 @@ export class SessionStats {
     return true
   }
 
-  recordGift(gift: GiftMessage): boolean {
+  recordGift(gift: GiftMessage, recordFreeGifts = true): boolean {
     if (gift.type !== 'dgb') return false
     const rawCount = gift.giftCount ?? 1
     if (!Number.isSafeInteger(rawCount) || rawCount <= 0 || !this.accept('gift', gift.messageId)) return false
+    if (!recordFreeGifts && isFreeGift(gift, this.catalog)) return true
     const count = Math.floor(rawCount)
     const uid = gift.userId && gift.userId !== '0' ? gift.userId : ''
-    const key = JSON.stringify([uid, gift.giftCatalogType, gift.giftId, gift.fallbackGiftId, gift.giftName, gift.sourceGiftId])
+    const key = JSON.stringify([uid, gift.giftCatalogType, gift.giftId, gift.fallbackGiftId, gift.giftName, gift.sourceGiftId, !recordFreeGifts])
     const previous = this.gifts.get(key)
     this.gifts.set(key, {
+      ...(!recordFreeGifts ? { skipIfFree: true } : {}),
       giftId: gift.giftId,
       fallbackGiftId: gift.fallbackGiftId,
       giftCatalogType: gift.giftCatalogType,
@@ -102,6 +106,11 @@ export class SessionStats {
       userId: uid, nick: gift.nick || previous?.nick || '未知用户', sourceGiftId: gift.sourceGiftId
     })
     return true
+  }
+
+  /** 开通、续费、升级通知只去重；广播未确认的支付金额不进入礼物账目。 */
+  recordGiftNotification(message: Pick<GiftMessage, 'type' | 'messageId'>): boolean {
+    return this.accept(`notification:${message.type}`, message.messageId)
   }
 
   getGiftBuckets(): GiftBucket[] {
@@ -166,8 +175,9 @@ export class SessionStats {
         (gift.fallbackGiftId != null && typeof gift.fallbackGiftId !== 'string') ||
         (gift.giftCatalogType != null && gift.giftCatalogType !== 'gift' && gift.giftCatalogType !== 'prop') ||
         (gift.userId != null && typeof gift.userId !== 'string') || (gift.nick != null && typeof gift.nick !== 'string') ||
+        (gift.skipIfFree != null && typeof gift.skipIfFree !== 'boolean') ||
         (gift.sourceGiftId != null && typeof gift.sourceGiftId !== 'string')) throw new Error('礼物数量记录损坏')
-      result.gifts.set(JSON.stringify([gift.userId, gift.giftCatalogType, gift.giftId, gift.fallbackGiftId, gift.name, gift.sourceGiftId]), { ...gift })
+      result.gifts.set(JSON.stringify([gift.userId, gift.giftCatalogType, gift.giftId, gift.fallbackGiftId, gift.name, gift.sourceGiftId, gift.skipIfFree === true]), { ...gift })
     }
     for (const entry of state.catalog) {
       if (!Array.isArray(entry) || entry.length !== 2) throw new Error('礼物价格记录损坏')
@@ -177,6 +187,7 @@ export class SessionStats {
       result.catalog.set(key, { ...meta, image: '' })
     }
     if (result.users.size > result.danmakuCount || result.unidentifiedChatCount > result.danmakuCount) throw new Error('弹幕人数记录损坏')
+    result.updateCatalog(new Map())
     return result
   }
 
@@ -187,6 +198,9 @@ export class SessionStats {
       // 刷新失败或临时缺价不能抹掉之前已确认的价格。
       if (meta.priceYuan == null && !meta.isFree && !meta.isLottery && previous?.priceYuan != null) continue
       this.catalog.set(id, meta)
+    }
+    for (const [key, gift] of this.gifts) {
+      if (gift.skipIfFree && isFreeGift(gift, this.catalog)) this.gifts.delete(key)
     }
   }
 
@@ -215,8 +229,7 @@ export class SessionStats {
       giftValue: valueFen / 100,
       unknownGiftCount,
       unidentifiedChatCount: this.unidentifiedChatCount,
-      startedAt: this.startedAt,
-      source: this.scope === 'simulate' ? 'simulate' : 'live'
+      startedAt: this.startedAt
     }
   }
 }

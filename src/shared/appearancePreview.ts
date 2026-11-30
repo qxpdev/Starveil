@@ -4,9 +4,15 @@ const appearanceKeys = [
   'fontSize', 'avatarSize', 'fansMedalScale', 'userLevelScale', 'nicknameScale',
   'letterSpacing', 'lineHeight', 'lanePadding', 'opacity', 'danmakuBgColor',
   'danmakuBgOpacity', 'overlayBackgroundOpacity', 'usernameTextColor', 'giftTextColor',
-  'commonTextColor', 'minorTextColor', 'textShadowColor', 'motionEnabled', 'edgeWidth',
-  'edgeBottomPercent', 'speedPxPerSec', 'edgeMessageGap', 'giftOpacity', 'giftBackgroundOpacity',
-  'giftBannerOpacity', 'giftAmountScale', 'statusOpacity', 'statusBackgroundOpacity', 'statusFontSize'
+  'commonTextColor', 'minorTextColor', 'textShadowColor', 'textShadowStrength', 'motionEnabled', 'edgeWidth',
+  'edgeBottomPercent', 'speedPxPerSec', 'edgeMessageGap', 'giftMessageGap', 'giftOpacity', 'giftBackgroundOpacity',
+  'giftAmountScale', 'giftAmountColor', 'giftValueColors', 'statusOpacity', 'statusBackgroundOpacity', 'statusFontSize',
+  'giftFontSize', 'giftAvatarSize', 'giftNicknameScale', 'giftInfoScale', 'giftArtSize', 'giftEffectHeight',
+  'motionStyle', 'motionIntensity', 'motionDurationMs', 'giftGlow', 'giftRadius', 'giftNumberAnimation',
+  'lotteryLayout', 'lotteryShowRewards', 'lotteryShowReturn', 'lotteryShowCurrency',
+  'giftOfficialAnimation', 'giftSkinEnabled', 'giftSvgaEnabled', 'giftAnimationQuality',
+  'giftTierEnabled', 'giftTierAnimation', 'chatHighlightEnabled', 'chatHighlightHighEnergy',
+  'chatHighlightModerators', 'chatHighlightUsers', 'chatHighlightKeywords', 'chatHighlightAnimation'
 ] as const satisfies readonly (keyof AppConfig)[]
 
 export type AppearancePatch = Partial<Pick<AppConfig, typeof appearanceKeys[number]>>

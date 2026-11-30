@@ -1,0 +1,159 @@
+.highlight-row { border-radius: var(--gift-radius, 14px); isolation: isolate; }
+.highlight-row:has(> .gift-header) {
+  min-height: 0;
+  padding: 5px 10px;
+}
+.highlight-row__top.gift-header {
+  flex-shrink: 0;
+  gap: 8px;
+  min-height: 44px;
+}
+.gift-header .highlight-row__avatar {
+  position: relative;
+  inset: auto;
+  transform: none;
+  flex-shrink: 0;
+}
+.highlight-row__top.gift-single {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.gift-single > .highlight-row__right {
+  flex: 1 1 calc(var(--gift-avatar-size, 24px) + 8px + 6em);
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  overflow: visible;
+}
+.gift-single .highlight-row__user,
+.gift-single .highlight-row__gift {
+  display: block;
+  min-height: 0;
+  line-height: 1.2;
+}
+.gift-single .highlight-row__user .username { display: block; line-height: 1.2; }
+.gift-single .highlight-row__gift { margin-top: 2px; }
+.gift-header .highlight-row__user .username,
+.gift-single .highlight-row__gift > :is(.gift-name, .gift-action) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.gift-single .gift-count { display: inline-block; margin-left: .3em; }
+.gift-single__value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  margin-left: auto;
+}
+.gift-single__value:empty { display: none; }
+.gift-single__value > .gift-art { margin: 0; }
+.is-gift-group .highlight-row__user,
+.is-gift-group .highlight-row__price,
+.gift-single__value > .highlight-row__price { flex-wrap: wrap; }
+.is-gift-group .highlight-row__price {
+  max-width: 100%;
+  min-width: 0;
+}
+.gift-single__value > .highlight-row__price {
+  order: 1;
+  min-width: calc(2.45em * var(--gift-amount-scale, 1.25));
+  max-width: 100%;
+  margin: 0;
+  line-height: 1.15;
+  text-align: right;
+}
+.gift-single__value .gift-value-label {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.is-lottery .highlight-row__top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; container-type: inline-size; }
+.lottery-party { display: flex; min-width: 0; align-items: center; gap: 7px; }
+.lottery-party--prizes { justify-content: flex-end; }
+.lottery-party .gift-art { margin: 0; width: min(var(--gift-art-size, 36px), 12cqi); height: min(var(--gift-art-size, 36px), 12cqi); flex: 0 0 min(var(--gift-art-size, 36px), 12cqi); }
+.lottery-prize-names { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; align-items: flex-end; font-size: calc(1em * var(--gift-info-scale, .85)); }
+.lottery-prize-line { display: flex; min-width: 0; max-width: 100%; align-items: baseline; justify-content: flex-end; gap: 4px; }
+.lottery-prize-line .gift-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.lottery-prize-line .gift-count { flex-shrink: 0; white-space: nowrap; color: #dce2e8; }
+.lottery-prize-more { color: #b7c6d7; font-size: .8em; text-align: right; }
+.lottery-equation { display: grid; grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr); align-items: center; gap: 0; padding: 7px 0 2px; }
+.lottery-metric { display: flex; min-width: 0; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 3px 6px; }
+.lottery-metric__label { color: #aebccc; font-size: calc(1em * var(--gift-amount-scale, 1.25)); line-height: 1.35; }
+.lottery-metric__amount { max-width: 100%; white-space: nowrap; overflow: hidden; font-size: calc(1em * var(--gift-amount-scale, 1.25)); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.gift-group-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(220px, 16em)), 1fr));
+  align-items: start;
+  gap: .3em 1.2em;
+  margin-top: .35em;
+  font-size: calc(1em * var(--gift-info-scale, .85));
+}
+.gift-group-item {
+  --gift-thumbnail-size: calc(var(--gift-art-size, 36px) / 2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px .45em;
+  min-width: 0;
+  line-height: 1.35;
+}
+.gift-group-detail {
+  display: flex;
+  flex: 1 1 calc(var(--gift-thumbnail-size) + 6em);
+  align-items: center;
+  gap: .45em;
+  min-width: 0;
+  max-width: 100%;
+}
+.gift-group-detail > .gift-art {
+  flex: 0 0 var(--gift-thumbnail-size);
+  width: var(--gift-thumbnail-size);
+  height: var(--gift-thumbnail-size);
+  margin: 0;
+}
+.gift-group-description { min-width: 0; overflow-wrap: anywhere; }
+.gift-group-description > .gift-count { display: inline-block; max-width: calc(100% - .3em); margin-left: .3em; font-variant-numeric: tabular-nums; }
+.gift-group-value {
+  max-width: 100%;
+  margin-left: auto;
+  color: var(--gift-amount-color, var(--gift-accent));
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.gift-group-item:has(> .lottery-equation) { grid-column: 1 / -1; }
+.gift-group-item > :is(.lottery-equation, .lottery-state) { flex: 0 0 100%; min-width: 0; }
+.lottery-input .lottery-metric__amount { color: var(--gift-amount-color, #e0e7ee); }
+.lottery-output { text-align: center; }
+.lottery-output .lottery-metric__amount { color: var(--gift-amount-color, var(--gift-accent, #ade8cf)); }
+.lottery-metric__pending { color: #b7c6d7; font-size: .78em; line-height: 1.35; }
+.lottery-connector { color: #8496ac; font-size: 1.1em; text-align: center; display: grid; place-items: center; }
+.lottery-connector svg, .gift-batch-tier__spark svg { width: 1em; height: 1em; }
+.gift-image--fallback svg { width: 75%; height: 75%; }
+.lottery-equation[data-layout="detail"] { border-top: 1px solid #b7c6d71a; margin-top: 6px; }
+.lottery-equation[data-layout="detail"] .lottery-metric { flex-direction: column; gap: 3px; }
+.lottery-state { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; color: #aebdca; font-size: .6em; line-height: 1.5; padding-block: 2px; }
+.lottery-state__dot { width: 4px; height: 4px; border-radius: 50%; background: #d7b777; flex: 0 0 4px; }
+.lottery-state[data-state="received"] .lottery-state__dot { background: #9cdbc9; }
+.lottery-return { margin-left: auto; color: #c4d5e1; font-variant-numeric: tabular-nums; }
+.is-lottery .highlight-row__top { align-items: center; }
+.is-lottery .lottery-rewards { padding-top: 2px; margin-top: 2px; font-size: .68em; max-height: 2.7em; overflow: hidden; }
+@keyframes message-minimal { from { opacity: 0; } to { opacity: 1; } }
+.lottery-caption { color: #a5b8c4; font-size: .62em; margin-left: auto; }
+.gift-batch-tier { display: flex; align-items: center; gap: .5em; position: relative; overflow: hidden; margin-top: .4em; padding: .25em .55em; border-radius: 5px; font-size: .57em; color: var(--gift-accent, #c7dffd); background: linear-gradient(100deg, color-mix(in srgb, var(--gift-accent, #c7dffd) 15%, transparent), transparent); }
+.gift-batch-tier__spark { font-size: 1.1em; }
+.gift-batch-tier__name { min-width: 0; overflow-wrap: anywhere; letter-spacing: .08em; }
+.gift-batch-tier__count { margin-left: auto; white-space: nowrap; opacity: .75; font-variant-numeric: tabular-nums; }
+.gift-batch-tier--motion::after { content: ''; position: absolute; inset: 0; background: linear-gradient(105deg, transparent 30%, #fff5 50%, transparent 70%); transform: translateX(-100%); animation: gift-tier-shine 1.1s cubic-bezier(.2,.7,.3,1) both; pointer-events: none; }
+.gift-batch-tier--motion .gift-batch-tier__spark { animation: gift-tier-spark 900ms ease-out both; }
+@keyframes gift-tier-shine { to { transform: translateX(100%); } }
+@keyframes gift-tier-spark { from { opacity: .35; } to { opacity: 1; } }
+.reduce-motion .gift-batch-tier::after, .reduce-motion .gift-batch-tier__spark { animation: none; }
+@media (prefers-reduced-motion: reduce) { .gift-batch-tier::after, .gift-batch-tier__spark { animation: none; } }
+.overlay-shell:not(.is-edge-mode) .message-row:not(.is-static), .overlay-shell:not(.is-edge-mode) .highlight-row:not(.is-static) { animation: polished-message-enter var(--message-enter-duration, 1000ms) var(--motion-easing, cubic-bezier(.22,1,.36,1)) both; }
+@keyframes polished-message-enter { from { opacity: 0; transform: translateY(var(--message-enter-distance, 32px)); } to { opacity: 1; transform: translateY(0); } }
+.overlay-shell[data-motion-style="minimal"] .message-row:not(.is-static), .overlay-shell[data-motion-style="minimal"] .highlight-row:not(.is-static) { animation-name: message-minimal !important; }

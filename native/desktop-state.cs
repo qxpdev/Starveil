@@ -3,6 +3,11 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Reflection;
+
+[assembly: AssemblyTitle("星慕")]
+[assembly: AssemblyProduct("星慕")]
+[assembly: AssemblyDescription("星慕")]
 
 // 只读 Windows 前台窗口和任务栏的几何信息，不改变系统任务栏或游戏窗口。
 internal static class DesktopState

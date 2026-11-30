@@ -47,6 +47,8 @@ jobs:
           path: |
             release/Starveil-*-win-x64.exe
             release/Starveil-*-win-x64.exe.sha256
+            release/Starveil-*-win-x64.zip
+            release/Starveil-*-win-x64.zip.sha256
             release/Starveil-*-NOTICES.txt
             release/Starveil-*-release-notes.md
           if-no-files-found: error

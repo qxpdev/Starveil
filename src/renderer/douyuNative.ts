@@ -91,9 +91,3 @@ export function normalizeNativeLevel(value: string | undefined): number | null {
   if (!Number.isFinite(parsed) || parsed < 0) return null
   return Math.min(151, parsed)
 }
-
-export function normalizeNativeFansLevel(value: string | undefined): number {
-  const parsed = Number.parseInt(String(value ?? '').trim(), 10)
-  if (!Number.isFinite(parsed) || parsed < 0) return 0
-  return Math.min(60, parsed)
-}

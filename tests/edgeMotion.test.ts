@@ -31,8 +31,8 @@ test('边缘停留时间始终有限，非法值回退，宽度和同屏条数�
 
 test('左侧副屏和任务栏工作区使用逻辑像素，左右边界都准确', () => {
   const area = { x: -1536, y: -200, width: 1536, height: 824 }
-  assert.deepEqual(edgeOverlayBounds(area, 400, 'left'), { x: -1536, y: -200, width: 400, height: 824 })
-  assert.deepEqual(edgeOverlayBounds(area, 400, 'right'), { x: -400, y: -200, width: 400, height: 824 })
+  assert.deepEqual(edgeOverlayBounds(area, 400, 'left'), { x: -1536, y: -19, width: 400, height: 643 })
+  assert.deepEqual(edgeOverlayBounds(area, 400, 'right'), { x: -400, y: -19, width: 400, height: 643 })
   assert.deepEqual(edgeOverlayBounds({ x: 80, y: 40, width: 200, height: 100 }, 640, 'right'),
     { x: 80, y: 40, width: 200, height: 100 })
 })
@@ -63,6 +63,20 @@ test('顶部礼物只保留自身高度和统一间距，不产生固定空白�
   assert.deepEqual(edgeFlowSlots([NaN], 300), [])
   assert.deepEqual(edgeFlowSlots([40], 0), [])
   assert.deepEqual(edgeFlowSlots([40], 300, -1), [])
+})
+
+test('混合消息流分别使用聊天与礼物间距，移除顶部消息后其余位置保持稳定', () => {
+  const mixed = edgeFlowSlots([40, 80, 50, 40], 300, [0, 20, 4, 20])
+  assert.deepEqual(mixed, [
+    { top: 46, height: 40 }, { top: 106, height: 80 },
+    { top: 190, height: 50 }, { top: 260, height: 40 }
+  ])
+  assert.deepEqual(edgeFlowSlots([80, 50, 40], 300, [0, 4, 20]), mixed.slice(1))
+  assert.deepEqual(edgeFlowSlots([40, 80, 50, 40], 253, [0, 20, 4, 20]), [])
+  assert.deepEqual(edgeFlowSlots([40, 80, 50, 40], 300, [0, 0, 4, 0]), [
+    { top: 86, height: 40 }, { top: 126, height: 80 },
+    { top: 210, height: 50 }, { top: 260, height: 40 }
+  ])
 })
 
 test('消息高峰从进场完成开始计算阅读时间，慢速进场不挤占阅读时间', () => {

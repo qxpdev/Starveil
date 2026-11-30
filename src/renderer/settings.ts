@@ -1,5 +1,9 @@
+import { icon } from './icons'
+import { installUpdatePanel } from './updatePanel'
+import { notifyInterfaceReady, updateInterfaceMotion } from './interfaceMotion'
 import { DEFAULT_CONFIG, parseBlockWordsText, type AppConfig, type OverlayDisplayListItem } from '../shared/config'
 import { pickAppearancePatch, type AppearancePatch } from '../shared/appearancePreview'
+import { normalizeChatHighlightRules } from '../shared/chatHighlight'
 import type { GiftCatalogStatus } from '../shared/types'
 import { bindTitlebarChrome } from './titlebarChrome'
 import { installColorPicker } from './colorPicker'
@@ -8,16 +12,19 @@ import { installGiftPricing } from './giftPricing'
 import { installRangeControls } from './rangeControls'
 import { installStatisticsHistory } from './statisticsHistory'
 import { installCacheSettings } from './cacheSettings'
+import { installSelectControls } from './selectControl'
 
 const api = window.settingsApi
 const picker = installColorPicker()
 installSettingsLayout(picker.close)
 const ranges = installRangeControls()
+const selects = installSelectControls()
 const statisticsHistory = installStatisticsHistory()
 installCacheSettings(() => flushBeforeLeave())
 const giftPricing = installGiftPricing(status => { renderCatalog(status); void refreshStorageInfo() }, message => showSaveStatus(message, 'error'))
-type Control = HTMLInputElement | HTMLSelectElement
+type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
 const controls = [...document.querySelectorAll<Control>('[data-config]')]
+const motionPresets = [...document.querySelectorAll<HTMLButtonElement>('[data-motion-preset]')]
 let currentConfig: AppConfig | null = null
 let pending: Partial<AppConfig> = {}
 let inFlight: Partial<AppConfig> = {}
@@ -27,10 +34,13 @@ let draggingRange = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let saveWork: Promise<void> | null = null
 let loadingDisplays: Promise<void> | null = null
+const effectiveConfig = (): AppConfig => ({ ...(currentConfig || DEFAULT_CONFIG), ...inFlight, ...pending })
+const updatePanel = installUpdatePanel(effectiveConfig, queueSave, flushPending)
 
 function showSaveStatus(text: string, state: 'saved' | 'saving' | 'error' = 'saved'): void {
   const status = document.getElementById('saveStatus')!
   status.dataset.state = state
+  document.getElementById('saveStatusIcon')?.replaceChildren(icon(state === 'error' ? 'alert' : state === 'saving' ? 'clock' : 'check'))
   status.title = text
   document.getElementById('saveStatusText')!.textContent = state === 'error' ? '未保存' : text
   const error = document.getElementById('saveError')!
@@ -49,7 +59,7 @@ async function refreshStorageInfo(): Promise<void> {
 function setDependentItems(selector: string, enabled: boolean): void {
   for (const item of document.querySelectorAll<HTMLElement>(selector)) {
     item.classList.toggle('is-disabled', !enabled)
-    for (const control of item.querySelectorAll<Control>('input, select')) control.disabled = !enabled
+    for (const control of item.querySelectorAll<Control>('input, select, textarea')) control.disabled = !enabled
   }
 }
 
@@ -62,17 +72,17 @@ function updateLabels(): void {
   }
   picker.sync()
   ranges.sync()
+  selects.sync()
 }
 
 function updateDependencies(config: AppConfig): void {
   const edge = config.danmakuScrollDirection === 'edge'
   setDependentItems('[data-requires-edge]', edge)
-  for (const id of ['clickThrough', 'overlayEdgeSnap', 'overlayBackgroundOpacity', 'commonTimeSec', 'commonTotal', 'lanePad']) {
+  for (const id of ['overlayBackgroundOpacity', 'commonTimeSec', 'commonTotal', 'lanePad']) {
     const control = document.getElementById(id) as HTMLInputElement
     control.disabled = edge
     control.closest('.setting-item')?.classList.toggle('is-disabled', edge)
   }
-  if (edge) (document.getElementById('clickThrough') as HTMLInputElement).checked = true
   setDependentItems('[data-requires-history]', config.dailyStatisticsEnabled)
   setDependentItems('[data-requires-topmost]', config.overlayAlwaysOnTop)
   setDependentItems('[data-requires-highlight]', config.widgetModules.includes('highlight'))
@@ -83,21 +93,29 @@ function updateDependencies(config: AppConfig): void {
   }
   setDependentItems('[data-requires-edge][data-requires-highlight]', edge && config.widgetModules.includes('highlight'))
   setDependentItems('[data-requires-banner]', config.widgetModules.includes('highlight') && config.giftOfficialBanner)
+  setDependentItems('[data-requires-official-animation]', config.widgetModules.includes('highlight') && config.giftOfficialAnimation && config.motionEnabled)
+  setDependentItems('[data-requires-tier-animation]', config.widgetModules.includes('highlight') && config.giftTierEnabled && config.motionEnabled)
+  setDependentItems('[data-requires-chat-highlight]', config.chatHighlightEnabled)
+  setDependentItems('[data-requires-chat-highlight-animation]', config.chatHighlightEnabled && config.motionEnabled)
   setDependentItems('[data-requires-status]', config.widgetModules.includes('status'))
   setDependentItems('[data-requires-edge-status]', edge && config.widgetModules.includes('status'))
   const regularStatus = document.getElementById('statusAlwaysVisible') as HTMLInputElement
   regularStatus.disabled = edge || !config.widgetModules.includes('status')
   regularStatus.closest('.setting-item')?.classList.toggle('is-disabled', regularStatus.disabled)
   document.getElementById('activateEdgeMode')!.hidden = edge
-  document.getElementById('edgeModeNote')!.textContent = edge ? '当前已使用边缘沉浸。新消息从底部进入，已有消息平滑上移；礼物顶部停留不会暂停弹幕。' : '当前使用普通显示方式。切换为边缘沉浸后，可以调整以下选项。'
+  document.getElementById('edgeModeNote')!.textContent = edge ? '当前已使用边缘沉浸。新消息从底部进入，已有消息向上让位；礼物顶部停留不会暂停弹幕。' : '聊天内容统一左对齐；窗口贴边方向、边缘宽度和上下位置需切换为边缘沉浸。'
   setDependentItems('[data-requires-welcome]', config.showWelcome)
   setDependentItems('[data-requires-merge]', !config.chatFold && config.duplicateDanmakuMode === 'merge')
   const shadow = document.querySelector<HTMLButtonElement>('[data-color-for="textShadowColor"]')!
   shadow.disabled = !config.textShadowColor
+  setDependentItems('[data-requires-shadow]', Boolean(config.textShadowColor))
 }
 
 function syncForm(config: AppConfig): void {
   currentConfig = config
+  updateInterfaceMotion(config)
+  syncMotionPresets(config)
+  updatePanel.renderConfig()
   for (const control of controls) {
     // 编辑期间不改写正在输入的控件，也不重建颜色弹层。
     if (document.activeElement === control && control.type !== 'checkbox') continue
@@ -123,6 +141,12 @@ function syncForm(config: AppConfig): void {
   updateLabels()
 }
 
+function syncMotionPresets(config: AppConfig): void {
+  for (const button of motionPresets) {
+    button.setAttribute('aria-pressed', String(button.dataset.motionPreset === config.motionStyle))
+  }
+}
+
 function flushAppearancePreview(): void {
   if (previewFrame !== null) cancelAnimationFrame(previewFrame)
   previewFrame = null
@@ -133,11 +157,14 @@ function flushAppearancePreview(): void {
 
 function queueSave(partial: Partial<AppConfig>): void {
   Object.assign(pending, partial)
+  updateInterfaceMotion(effectiveConfig())
+  syncMotionPresets(effectiveConfig())
+  updatePanel.renderConfig()
   Object.assign(previewPending, pickAppearancePatch(partial))
   if (Object.keys(previewPending).length && previewFrame === null) {
     previewFrame = requestAnimationFrame(flushAppearancePreview)
   }
-  showSaveStatus(draggingRange ? '实时预览 · 松开保存' : '正在保存…', 'saving')
+  showSaveStatus(draggingRange ? '调整中 · 松开保存' : '正在保存…', 'saving')
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = draggingRange ? null : setTimeout(() => { saveTimer = null; void flushPending() }, 120)
 }
@@ -201,9 +228,22 @@ function patchFromControl(control: Control): Partial<AppConfig> | null {
     value = Math.min(input.max ? Number(input.max) : Infinity, Math.max(input.min ? Number(input.min) : -Infinity, numeric))
   }
   if (key === 'textShadowColor' && !(document.getElementById('textShadowOn') as HTMLInputElement).checked) return null
+  if (key === 'chatHighlightUsers') value = normalizeChatHighlightRules(value, 'users')
+  if (key === 'chatHighlightKeywords') value = normalizeChatHighlightRules(value, 'keywords')
   const patch = { [key]: value } as Partial<AppConfig>
   if (key === 'duplicateDanmakuMode') patch.chatFold = false
+  if (key === 'giftAmountColor') patch.giftValueColors = false
   return patch
+}
+
+for (const button of motionPresets) {
+  button.addEventListener('click', () => {
+    const style = button.dataset.motionPreset as AppConfig['motionStyle']
+    queueSave({ motionStyle: style, motionDurationMs: style === 'minimal' ? 240 : 1000,
+      motionIntensity: style === 'minimal' ? .4 : .65, motionEnabled: true })
+    if (currentConfig) syncForm(effectiveConfig())
+    void flushPending()
+  })
 }
 
 for (const control of controls) {
@@ -254,7 +294,8 @@ for (const input of document.querySelectorAll<HTMLInputElement>('[data-widget-mo
 }
 
 document.getElementById('resetTypography')!.addEventListener('click', () => {
-  const patch = Object.fromEntries((['fontSize', 'avatarSize', 'fansMedalScale', 'userLevelScale', 'nicknameScale', 'letterSpacing', 'lineHeight', 'lanePadding'] as const)
+  const patch = Object.fromEntries((['fontSize', 'avatarSize',
+    'fansMedalScale', 'userLevelScale', 'nicknameScale', 'letterSpacing', 'lineHeight'] as const)
     .map(key => [key, DEFAULT_CONFIG[key]])) as Partial<AppConfig>
   queueSave(patch)
   if (currentConfig) syncForm({ ...currentConfig, ...pending })
@@ -313,7 +354,7 @@ function renderCatalog(status: GiftCatalogStatus): void {
   summary.dataset.state = status.state
   summary.textContent = status.state === 'loading' ? '正在更新礼物价格…' : status.state === 'idle' ? '连接直播间后自动获取价格' : status.state === 'error' ? '暂时无法更新礼物目录' : `已获取 ${status.count} 种礼物 · ${status.pricedCount} 种价格已确认`
   if (status.manualCount) summary.textContent += ` · ${status.manualCount} 种手动补价`
-  document.getElementById('catalogDetail')!.textContent = [status.detail, status.pendingCount ? `${status.pendingCount} 个已收到的礼物等待补价` : '', status.updatedAt ? `上次更新 ${new Date(status.updatedAt).toLocaleTimeString()}` : ''].filter(Boolean).join(' · ')
+  document.getElementById('catalogDetail')!.textContent = [status.detail, status.pendingCount ? `${status.pendingCount} 件礼物价格未确认` : '', status.updatedAt ? `上次更新 ${new Date(status.updatedAt).toLocaleTimeString()}` : ''].filter(Boolean).join(' · ')
   ;(document.getElementById('refreshGiftCatalog') as HTMLButtonElement).disabled = status.state === 'idle' || status.state === 'loading'
 }
 document.getElementById('refreshGiftCatalog')!.addEventListener('click', () => {
@@ -321,27 +362,19 @@ document.getElementById('refreshGiftCatalog')!.addEventListener('click', () => {
 })
 api.onGiftCatalogStatus(renderCatalog)
 
-let updateUrl = ''
-document.getElementById('checkUpdates')!.addEventListener('click', async () => {
-  if (updateUrl) { await api.openExternal(updateUrl); return }
-  const button = document.getElementById('checkUpdates') as HTMLButtonElement
-  const status = document.getElementById('updateStatus')!
-  button.disabled = true; status.hidden = false; status.textContent = '正在检查更新…'
-  try {
-    const result = await api.checkUpdate(true)
-    status.textContent = result.ok ? result.hasUpdate ? `新版本 ${result.latestVersion} 已可下载。` : '当前已是最新版本。' : `暂时无法检查更新：${result.error || '网络不可用'}`
-    if (result.ok && result.hasUpdate && result.openUrl) { updateUrl = result.openUrl; button.textContent = '下载新版本' }
-  } catch (error) { status.textContent = `暂时无法检查更新：${String(error)}` }
-  finally { button.disabled = false }
-})
-
 api.onConfig(config => {
   currentConfig = config
   if (!saveWork && !Object.keys(pending).length) syncForm(config)
 })
+api.onPageShown(() => {
+  void loadDisplays().catch(() => {})
+  void refreshStorageInfo().catch(() => {})
+  document.dispatchEvent(new CustomEvent('settings-section-changed'))
+})
 void (async () => {
   syncForm(await api.getConfig())
+  notifyInterfaceReady()
   await Promise.all([loadDisplays(), refreshStorageInfo(), api.getGiftCatalogStatus().then(renderCatalog), api.getAppVersion().then(version => {
     for (const label of document.querySelectorAll<HTMLElement>('[data-app-version]')) label.textContent = `v${version}`
   })])
-})().catch(error => showSaveStatus(`设置加载失败：${String(error)}`, 'error'))
+})().catch(error => { showSaveStatus(`设置加载失败：${String(error)}`, 'error'); notifyInterfaceReady() })
