@@ -46,9 +46,11 @@ export function interactionStatus(payload: DanmakuPayload): InteractionStatus {
     return { label: '已关联', description: '按同一用户、官方玩法来源和近期投入关联，金额随实际收到的奖励累计。', tone: 'success', needsReview: false }
   }
   if ((payload.giftKind === 'diamond' || payload.giftKind === 'noble') && payload.giftPrice == null) {
-    return payload.giftReferencePrice != null
-      ? { label: '官方标价', description: '已记录开通或续费，并显示官方标准价。广播未提供本次实付金额，标价不计入消费统计。', tone: 'neutral', needsReview: false }
-      : { label: '金额未提供', description: '开通或续费已记录，当前广播未提供可确认的支付金额，不按套餐价格推算消费。', tone: 'neutral', needsReview: false }
+    if (payload.giftReferencePrice != null) return { label: '官方标价', description: '按斗鱼公布的月价和本次月数计算。广播未提供实付金额，标价不计入消费统计。', tone: 'neutral', needsReview: false }
+    if (payload.giftKind === 'diamond') return payload.giftSubscriptionMonths == null
+      ? { label: '月数未提供', description: '这条广播缺少有效月数，无法计算本次开通或续费的总标价。', tone: 'neutral', needsReview: false }
+      : { label: '标价待获取', description: '已记录月数，取得斗鱼的官方月价后会自动补全标价。', tone: 'neutral', needsReview: false }
+    return { label: '金额未提供', description: '开通或续费已记录，当前广播未提供可确认的支付金额，不按套餐价格推算消费。', tone: 'neutral', needsReview: false }
   }
   if (payload.giftPrice == null && !payload.giftIsFree && (!payload.giftKind || ['gift', 'unknown'].includes(payload.giftKind))) {
     return { label: '价格未确认', description: '礼物和数量已记录，等待官方价格。可以刷新礼物资料，或在设置中填写手动价格。', tone: 'attention', needsReview: true }

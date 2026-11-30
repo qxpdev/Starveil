@@ -42,8 +42,9 @@ function pricedPayload(payload: DanmakuPayload, catalog: ReadonlyMap<string, Gif
   const { giftPrice: oldPrice, giftPriceSource: oldSource, giftIsFree: oldFree, ...unpriced } = payload
   const media = resolveOfficialGiftMedia(payload, meta, banners)
   if (!meta) return { ...(oldSource === 'manual' ? { ...unpriced, giftKind: 'unknown' as const } : payload), ...media, giftBatchCount: giftQuantity(payload) }
-  const price = meta.isFree ? 0 : meta.priceYuan
   const subscription = payload.giftKind === 'diamond' && meta.subscription?.kind === 'diamond' ? meta.subscription : undefined
+  const keepPlatformPrice = subscription && oldSource === 'platform' && oldPrice != null
+  const price = keepPlatformPrice ? oldPrice : meta.isFree ? 0 : meta.priceYuan
   const months = payload.giftSubscriptionMonths
   const referencePriceFen = subscription?.monthlyPriceYuan != null && Number.isSafeInteger(months) && months! > 0
     ? Math.round(subscription.monthlyPriceYuan * 100) * months! : null
@@ -54,7 +55,7 @@ function pricedPayload(payload: DanmakuPayload, catalog: ReadonlyMap<string, Gif
     ...(subscription ? { giftReferencePrice: referencePriceFen != null && Number.isSafeInteger(referencePriceFen) ? referencePriceFen / 100 : undefined } : {}),
     ...(meta.lotteryActivityName ? { lotteryActivityName: meta.lotteryActivityName } : {}),
     ...(meta.comboWindowMs !== undefined ? { giftComboWindowMs: meta.comboWindowMs } : {}),
-    ...(price != null ? { giftPrice: price, giftPriceSource: meta.priceSource } : {}),
+    ...(price != null ? { giftPrice: price, giftPriceSource: keepPlatformPrice ? oldSource : meta.priceSource } : {}),
     giftKind: !payload.giftKind || payload.giftKind === 'gift' || payload.giftKind === 'unknown'
       ? price != null ? 'gift' : 'unknown' : payload.giftKind
   }

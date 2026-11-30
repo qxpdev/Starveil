@@ -462,11 +462,6 @@
       .gift-effect-host { position: absolute; inset: 0; pointer-events: none; }
       .gift-effect-canvas { width: 100%; height: 100%; object-fit: contain; }
       .gift-art.is-playing > .gift-image { visibility: hidden; }
-      .has-subscription-stage { --subscription-stage-height: min(var(--gift-effect-height, 144px), 30vh); }
-      .gift-art--subscription { display: grid; place-items: center; width: 100%; height: var(--subscription-stage-height); max-width: none; max-height: none; flex: 0 0 auto; margin: .65em 0 0; overflow: hidden; }
-      .gift-art--subscription > .gift-image { width: auto; height: 58%; max-width: 58%; max-height: 58%; }
-      /* 完整画布按比例居中，禁止固定倍数放大和负偏移裁掉徽章或身份横幅。 */
-      .gift-art--subscription .gift-effect-canvas { display: block; width: 100%; height: 100%; object-fit: contain; object-position: center; }
       .gift-banner-slot { position: absolute; z-index: -1; inset: 0; overflow: hidden; border-radius: inherit; opacity: var(--gift-background-opacity, .9); pointer-events: none; }
       .highlight-row::after { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; box-shadow: inset 0 0 10px rgb(255 255 255 / .08); opacity: calc(var(--gift-glow, .25) * 3 * var(--gift-background-opacity, .9)); pointer-events: none; }
       .official-gift-banner { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; object-fit: cover; object-position: right center; mask-image: linear-gradient(90deg, transparent, #0009 65%, #000); pointer-events: none; }
@@ -477,6 +472,8 @@
         color: var(--gift-amount-color, var(--gift-accent));
       }
       .highlight-row__price.is-pending { color: #bac6d2; font-size: .76em; }
+      .gift-single__value > .highlight-row__price.is-reference { flex-direction: column; align-items: flex-end; gap: 0; }
+      .highlight-row__price.is-reference > .gift-value-label { font-size: .76em; line-height: 1.15; }
       .lottery-rewards { display: flex; flex-wrap: wrap; gap: .1em .6em; margin-top: 4px; color: #c5cbd5; font-size: .75em; line-height: 1.35; }
       .lottery-reward-item { max-width: 100%; overflow-wrap: anywhere; }
       .gift-pending-note { margin-top: 4px; color: #b9c3ce; font-size: .72em; line-height: 1.35; }

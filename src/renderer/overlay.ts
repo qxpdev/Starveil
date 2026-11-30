@@ -17,7 +17,7 @@ import { applyMotionTheme, numberSpan, setAnimatedNumber } from './presentationM
 import './giftCards.css'
 import './chatHighlights.css'
 import { resolveChatHighlight } from '../shared/chatHighlight'
-import { giftBatchTier, giftEffectSources } from '../shared/giftEffectSelection'
+import { giftBatchTier } from '../shared/giftEffectSelection'
 import { officialGiftColor } from '../shared/giftMedia'
 import { resolveFansMedalArt, type FansMedalCatalog } from '../shared/fansMedal'
 import './fansMedal.css'
@@ -526,7 +526,7 @@ function shouldHighlight(payload: DanmakuPayload, cfg: AppConfig): boolean {
 /** 官方礼物条是信息区内的素材，统一外层卡片承载完整动画。 */
 function updateGiftBanner(row: HTMLElement, payload: DanmakuPayload, cfg: AppConfig): void {
   const slot = row.querySelector<HTMLElement>('.gift-banner-slot')!
-  const url = cfg.giftOfficialBanner && !row.classList.contains('has-subscription-stage') ? safeDouyuImageUrl(payload.giftBanner) : null
+  const url = cfg.giftOfficialBanner ? safeDouyuImageUrl(payload.giftBanner) : null
   if (slot.dataset.bannerUrl === (url || '')) return
   slot.dataset.bannerUrl = url || ''
   row.classList.remove('has-official-banner')
@@ -555,19 +555,19 @@ function createGiftRow(payload: DanmakuPayload, cfg: AppConfig, loadBanner: bool
   const row = document.createElement('li')
   const summary = payload.lotterySummary
   row.className = `highlight-row${summary && !grouped ? ' is-lottery' : ''}`
-  const subscriptionStage = payload.giftKind === 'diamond' && motionAllowed() && giftEffectSources(payload, cfg).length > 0
-  row.classList.toggle('has-subscription-stage', subscriptionStage)
   row.dataset.valueTier = cfg.giftValueColors ? giftValueTier(payload) : 'neutral'
   const skinColor = !cfg.giftValueColors && cfg.giftSkinEnabled && officialGiftColor(payload.giftSkinColor)
   if (skinColor) row.style.setProperty('--gift-accent', skinColor)
-  row.title = `${payload.nick || '观众'} 送出 ${payload.giftName || '礼物'} ×${giftCount(payload)}`
+  row.title = payload.giftKind === 'diamond'
+    ? `${payload.nick || '观众'} ${payload.giftName || '钻粉'}`
+    : `${payload.nick || '观众'} 送出 ${payload.giftName || '礼物'} ×${giftCount(payload)}`
   if (summary) row.title += `\n${interactionStatus(payload).description}` +
     '\n金额随收到的消息累计，不代表平台已完成结算。' +
     summary.rewards.map(reward => `\n${reward.name} ×${reward.count}：${reward.value == null ? '价格待确认' : `¥${formatMoney(reward.value) || '0'}`}`).join('')
 
   const top = document.createElement('div')
   top.className = 'highlight-row__top'
-  const inlineHeader = !subscriptionStage && (!summary || grouped)
+  const inlineHeader = !summary || grouped
   const singleGift = inlineHeader && !grouped
   top.classList.toggle('gift-header', inlineHeader)
   top.classList.toggle('gift-single', singleGift)
@@ -594,17 +594,17 @@ function createGiftRow(payload: DanmakuPayload, cfg: AppConfig, loadBanner: bool
   else if (totalPrice > 0) {
     const price = appendSpan(priceParent, 'highlight-row__price')
     numberSpan(price, 'gift-amount', totalPrice, '¥')
-    price.title = payload.giftPriceSource === 'manual' ? '按手动补价计算' : '按斗鱼目录价格计算'
+    price.title = payload.giftPriceSource === 'manual' ? '按手动补价计算' : payload.giftKind === 'diamond' ? '平台提供的金额' : '按斗鱼目录价格计算'
   }
   else if (payload.giftIsLottery) appendSpan(priceParent, 'highlight-row__price is-pending', '尚未收到奖励')
   else if (payload.giftIsFree || payload.giftPrice === 0) appendSpan(priceParent, 'highlight-row__price is-pending', '免费')
-  else if (Number.isFinite(payload.giftReferencePrice) && payload.giftReferencePrice! > 0) {
+  else if (payload.giftReferencePrice != null) {
     const price = appendSpan(priceParent, 'highlight-row__price is-reference')
     appendSpan(price, 'gift-value-label', '官方标价')
-    numberSpan(price, 'gift-amount', payload.giftReferencePrice!, '¥')
-    price.title = '此金额为官方标准价；本次实际支付金额未提供，不计入已确认消费。'
+    numberSpan(price, 'gift-amount', payload.giftReferencePrice, '¥')
+    price.title = interactionStatus(payload).description
   }
-  else if (payload.giftKind === 'diamond' || payload.giftKind === 'noble') appendSpan(priceParent, 'highlight-row__price is-pending', '金额未提供')
+  else if (payload.giftKind === 'diamond' || payload.giftKind === 'noble') appendSpan(priceParent, 'highlight-row__price is-pending', interactionStatus(payload).label)
   else if (payload.giftKind === 'unknown') appendSpan(priceParent, 'highlight-row__price is-pending', '价格未确认')
 
   if (grouped) return row
@@ -615,17 +615,17 @@ function createGiftRow(payload: DanmakuPayload, cfg: AppConfig, loadBanner: bool
   giftParent.appendChild(gift)
   const isOrdinaryGift = payload.giftKind === 'gift' || payload.giftKind === 'unknown' || !payload.giftKind
   if (isOrdinaryGift || payload.giftKind === 'diamond' || payload.giftKind === 'noble' || payload.giftImage || payload.giftVideo || payload.giftVideoLow || payload.giftVideoMid || payload.giftSvga) {
-    const art = appendSpan(subscriptionStage ? row : summary ? top : priceParent, `gift-art${subscriptionStage ? ' gift-art--subscription' : ''}`)
+    const art = appendSpan(summary ? top : priceParent, 'gift-art')
     const prize = summary?.rewards[0]
     art.appendChild(createGiftImage(prize ? { nick: '', text: prize.name, giftName: prize.name, giftImage: prize.image } : payload, 'gift-image'))
     if (!summary) appendSpan(art, 'gift-effect-host')
   }
-  if (isOrdinaryGift) {
+  if (isOrdinaryGift || payload.giftKind === 'diamond') {
     const name = appendSpan(gift, 'gift-name', String(payload.giftName ?? '').trim() || '礼物')
     name.title = name.textContent || '礼物'
     name.style.color = safeColor(cfg.giftTextColor, '#f7b500')
     const count = giftCount(payload)
-    if (count > 0) numberSpan(gift, 'gift-count', count, '×', '', 0)
+    if (isOrdinaryGift && count > 0) numberSpan(gift, 'gift-count', count, '×', '', 0)
   } else {
     appendSpan(
       gift,
@@ -688,9 +688,11 @@ function createHighlightRow(item: GiftDisplayGroup, cfg: AppConfig, loadBanner =
   if (total > 0) {
     appendSpan(price, 'gift-value-label', pending ? '已知合计' : '合计')
     numberSpan(price, 'gift-amount', total, '¥')
-  } else price.textContent = pending ? '价格待确认' : '免费'
+  } else if (pending && item.gifts.some(gift => gift.payload.giftKind === 'diamond')) price.remove()
+  else price.textContent = pending ? '价格待确认' : '免费'
 
   const list = appendSpan(row, 'gift-group-items')
+  row.title = `${item.payload.nick || '观众'} 的连续送礼`
   for (const gift of item.gifts) {
     const payload = gift.payload
     const line = appendSpan(list, 'gift-group-item')
@@ -698,28 +700,32 @@ function createHighlightRow(item: GiftDisplayGroup, cfg: AppConfig, loadBanner =
     const detail = appendSpan(line, 'gift-group-detail')
     const art = appendSpan(detail, 'gift-art')
     art.appendChild(createGiftImage(payload, 'gift-image'))
-    if (payload === item.payload && !payload.lotterySummary) {
-      if (row.classList.contains('has-subscription-stage')) {
-        const stage = appendSpan(row, 'gift-art gift-art--subscription')
-        stage.appendChild(createGiftImage(payload, 'gift-image'))
-        appendSpan(stage, 'gift-effect-host')
-      } else appendSpan(art, 'gift-effect-host')
-    }
+    if (payload === item.payload && !payload.lotterySummary) appendSpan(art, 'gift-effect-host')
     const description = appendSpan(detail, 'gift-group-description')
     const name = appendSpan(description, 'gift-name', payload.giftName || '礼物')
     name.title = name.textContent!
     name.style.color = safeColor(cfg.giftTextColor, '#f7b500')
     const count = giftCount(payload)
-    if (count > 0) numberSpan(description, 'gift-count', count, '×', '', 0)
+    if (payload.giftKind !== 'diamond' && count > 0) numberSpan(description, 'gift-count', count, '×', '', 0)
     const value = giftTotalPrice(payload)
-    if (payload.lotterySummary) appendLotteryEquation(line, payload.lotterySummary, cfg, payload)
-    else if (value > 0) numberSpan(line, 'gift-group-value', value, '¥')
-    else appendSpan(line, 'gift-group-value', giftValueTier(payload) === 'free' ? '免费' : '待确认')
-    if (payload.lotterySummary) line.title = interactionStatus(payload).description
+    if (payload.lotterySummary) {
+      appendLotteryEquation(line, payload.lotterySummary, cfg, payload)
+      line.title = interactionStatus(payload).description
+    } else {
+      let amount: HTMLElement
+      if (value > 0) amount = numberSpan(line, 'gift-group-value', value, '¥')
+      else if (payload.giftPrice == null && payload.giftReferencePrice != null) {
+        amount = numberSpan(line, 'gift-group-value', payload.giftReferencePrice, '官方标价 ¥')
+        amount.title = interactionStatus(payload).description
+      } else {
+        const label = giftValueTier(payload) === 'free' ? '免费' : payload.giftKind === 'diamond' ? interactionStatus(payload).label : '待确认'
+        amount = appendSpan(line, 'gift-group-value', label)
+      }
+      line.title = amount.textContent || ''
+    }
+    row.title += `\n${description.textContent} · ${line.title}`
   }
   appendGiftIndicators(row, item.payload, cfg)
-  row.title = `${item.payload.nick || '观众'} 的连续送礼` + item.gifts.map(({ payload }) =>
-    `\n${payload.giftName || '礼物'}${giftCount(payload) > 0 ? ` ×${giftCount(payload)}` : ''}${payload.lotterySummary ? ` · ${interactionStatus(payload).description}` : ` · ${giftTotalPrice(payload) > 0 ? `¥${formatMoney(giftTotalPrice(payload))}` : giftValueTier(payload) === 'free' ? '免费' : '价格待确认'}`}`).join('')
   return row
 }
 
@@ -764,7 +770,6 @@ function updateHighlightVisual(entry: HighlightEntry, cfg: AppConfig): void {
   const next = createHighlightRow(entry, cfg, false)
   entry.element.title = next.title
   entry.element.classList.toggle('is-lottery', next.classList.contains('is-lottery'))
-  entry.element.classList.toggle('has-subscription-stage', next.classList.contains('has-subscription-stage'))
   entry.element.classList.toggle('is-gift-group', next.classList.contains('is-gift-group'))
   entry.element.dataset.valueTier = next.dataset.valueTier
   const accent = next.style.getPropertyValue('--gift-accent')
@@ -905,7 +910,7 @@ function fitEntryToHeight(element: HTMLElement, availableHeight: number): void {
   const width = element.parentElement?.clientWidth || root.clientWidth
   const key = [baseSize, config.avatarSize, config.fansMedalScale, config.userLevelScale, config.nicknameScale,
     config.letterSpacing, config.lineHeight, config.giftAmountScale, config.giftAvatarSize, config.giftNicknameScale,
-    config.giftInfoScale, config.giftArtSize, config.giftEffectHeight, width, Math.floor(availableHeight)].join(':')
+    config.giftInfoScale, config.giftArtSize, width, Math.floor(availableHeight)].join(':')
   if (fittedLayouts.get(element) === key) return
   fittedLayouts.set(element, key)
   const applySize = (size: number): void => {
@@ -915,7 +920,6 @@ function fitEntryToHeight(element: HTMLElement, availableHeight: number): void {
     if (isHighlight) {
       element.style.setProperty('--gift-avatar-size', `${config!.giftAvatarSize * scale}px`)
       element.style.setProperty('--gift-art-size', `${config!.giftArtSize * scale}px`)
-      element.style.setProperty('--gift-effect-height', `${config!.giftEffectHeight * scale}px`)
     }
     element.style.setProperty('--letter-spacing', `${config!.letterSpacing * scale}px`)
     element.dataset.fitScale = scale.toFixed(3)
@@ -1398,7 +1402,7 @@ function needsConfigLayout(previous: AppConfig | null, next: AppConfig): boolean
     'lanePadding', 'giftMessageGap', 'commonTimeSec', 'commonTotal', 'markedTimeSec', 'markedTotal',
     'markedFilterYuan', 'showFreeGifts', 'showWelcome', 'clickThrough', 'giftFold', 'danmakuScrollDirection', 'showDouyuEmoticons',
     'edgeSide', 'edgeHoldSec', 'edgeMaxVisible', 'edgeWidth', 'edgeBottomPercent', 'giftOfficialBanner', 'giftOfficialAnimation',
-    'giftAmountScale', 'giftFontSize', 'giftAvatarSize', 'giftNicknameScale', 'giftInfoScale', 'giftArtSize', 'giftEffectHeight', 'statsScope', 'giftSkinEnabled', 'giftTierEnabled', 'chatHighlightEnabled', 'chatHighlightHighEnergy', 'chatHighlightModerators', 'chatHighlightUsers', 'chatHighlightKeywords', 'chatHighlightAnimation', 'edgeMessageGap', 'edgeGiftTopHoldSec', 'edgeStatusMode', 'edgeStatusPosition', 'statusFontSize', 'statusAlwaysVisible']
+    'giftAmountScale', 'giftFontSize', 'giftAvatarSize', 'giftNicknameScale', 'giftInfoScale', 'giftArtSize', 'statsScope', 'giftSkinEnabled', 'giftTierEnabled', 'chatHighlightEnabled', 'chatHighlightHighEnergy', 'chatHighlightModerators', 'chatHighlightUsers', 'chatHighlightKeywords', 'chatHighlightAnimation', 'edgeMessageGap', 'edgeGiftTopHoldSec', 'edgeStatusMode', 'edgeStatusPosition', 'statusFontSize', 'statusAlwaysVisible']
   return keys.some(key => previous[key] !== next[key]) ||
     !sameModules(previous.chatModules, next.chatModules) ||
     !sameModules(previous.widgetModules, next.widgetModules) ||
@@ -1496,7 +1500,6 @@ function applyConfig(next: AppConfig): void {
   root.style.setProperty('--gift-nickname-scale', String(next.giftNicknameScale))
   root.style.setProperty('--gift-info-scale', String(next.giftInfoScale))
   root.style.setProperty('--gift-art-size', `${next.giftArtSize}px`)
-  root.style.setProperty('--gift-effect-height', `${next.giftEffectHeight}px`)
   root.style.setProperty('--status-opacity', String(next.statusOpacity))
   root.style.setProperty('--status-background', colorWithOpacity(next.danmakuBgColor, next.statusBackgroundOpacity, '#000000'))
   root.style.setProperty('--status-font-size', `${next.statusFontSize}px`)

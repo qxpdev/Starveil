@@ -7,7 +7,7 @@ const appearanceKeys = [
   'commonTextColor', 'minorTextColor', 'textShadowColor', 'textShadowStrength', 'motionEnabled', 'edgeWidth',
   'edgeBottomPercent', 'speedPxPerSec', 'edgeMessageGap', 'giftMessageGap', 'giftOpacity', 'giftBackgroundOpacity',
   'giftAmountScale', 'giftAmountColor', 'giftValueColors', 'statusOpacity', 'statusBackgroundOpacity', 'statusFontSize',
-  'giftFontSize', 'giftAvatarSize', 'giftNicknameScale', 'giftInfoScale', 'giftArtSize', 'giftEffectHeight',
+  'giftFontSize', 'giftAvatarSize', 'giftNicknameScale', 'giftInfoScale', 'giftArtSize',
   'motionStyle', 'motionIntensity', 'motionDurationMs', 'giftGlow', 'giftRadius', 'giftNumberAnimation',
   'lotteryLayout', 'lotteryShowRewards', 'lotteryShowReturn', 'lotteryShowCurrency',
   'giftOfficialAnimation', 'giftSkinEnabled', 'giftSvgaEnabled', 'giftAnimationQuality',

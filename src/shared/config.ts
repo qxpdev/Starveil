@@ -157,7 +157,6 @@ export const DEFAULT_CONFIG: AppConfig = {
   giftNicknameScale: 1,
   giftInfoScale: 0.85,
   giftArtSize: 36,
-  giftEffectHeight: 144,
   statsScope: 'today',
   fontColor: '#ffffff',
   /** 单条弹幕背后衬底颜色（#RRGGBB）；透明度由 danmakuBgOpacity 控制 */
@@ -311,7 +310,6 @@ export interface AppConfig {
   giftNicknameScale: number
   giftInfoScale: number
   giftArtSize: number
-  giftEffectHeight: number
   statsScope: 'today' | 'session'
   fontColor: string
   danmakuBgColor: string
@@ -519,6 +517,7 @@ type RemovedLegacyConfig = {
   overlayTextBold?: unknown
   overlayTextOutline?: unknown
   giftLayout?: unknown
+  giftEffectHeight?: unknown
   giftBannerOpacity?: unknown
   giftComboIndicator?: unknown
   simulateDanmaku?: unknown
@@ -627,13 +626,13 @@ export function mergeConfig(
   merged.chatHighlightUsers = normalizeChatHighlightRules(merged.chatHighlightUsers, 'users')
   merged.chatHighlightKeywords = normalizeChatHighlightRules(merged.chatHighlightKeywords, 'keywords')
   delete merged.giftLayout
+  delete merged.giftEffectHeight
   merged.giftAmountScale = finiteClamped(merged.giftAmountScale, DEFAULT_CONFIG.giftAmountScale, 0.6, 2)
   merged.giftFontSize = finiteClamped(merged.giftFontSize, DEFAULT_CONFIG.giftFontSize, 12, 32)
   merged.giftAvatarSize = finiteClamped(merged.giftAvatarSize, DEFAULT_CONFIG.giftAvatarSize, 16, 64)
   merged.giftNicknameScale = finiteClamped(merged.giftNicknameScale, DEFAULT_CONFIG.giftNicknameScale, 0.7, 1.6)
   merged.giftInfoScale = finiteClamped(merged.giftInfoScale, DEFAULT_CONFIG.giftInfoScale, 0.7, 1.6)
   merged.giftArtSize = finiteClamped(merged.giftArtSize, DEFAULT_CONFIG.giftArtSize, 20, 80)
-  merged.giftEffectHeight = finiteClamped(merged.giftEffectHeight, DEFAULT_CONFIG.giftEffectHeight, 80, 260)
   merged.statsScope = merged.statsScope === 'session' ? 'session' : 'today'
   if (Object.prototype.hasOwnProperty.call(merged, 'giftBannerOpacity')) {
     // 统一两层背景的可见度；旧默认衬底为0、官方条为1，迁移不能把官方条隐藏。

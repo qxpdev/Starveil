@@ -74,7 +74,7 @@ test('钻粉目录晚到补齐官方标价和素材，保留开通动作，不�
   s.add(payload(), 1000)
   const before = s.snapshot()[0]
   assert.equal(before.payload.giftReferencePrice, undefined)
-  assert.equal(interactionStatus(before.payload).label, '金额未提供')
+  assert.equal(interactionStatus(before.payload).label, '标价待获取')
   s.updateCatalog(catalog())
   const after = s.snapshot()[0]
   assert.equal(after.key, before.key)
@@ -87,6 +87,32 @@ test('钻粉目录晚到补齐官方标价和素材，保留开通动作，不�
   assert.match(after.payload.giftStaticImage!, /logo2_84554bb\.webp$/)
   assert.equal(interactionStatus(after.payload).label, '官方标价')
   assert.equal(interactionStatus(after.payload).needsReview, false)
+})
+
+test('续费标价按官方当前月价和广播实际月数自动更新，与素材档位分别计算', () => {
+  const s = new GiftPresentationStore()
+  s.add(payload({ type: 'dfrbc', mn: '5' }), 1000)
+  const first = s.snapshot()[0]
+  const updated = diamondGiftCatalogFromResponses({ data: { dgb_price: '19950' } }, broadcasts, properties)
+  s.updateCatalog(updated)
+  const renewed = s.snapshot()[0]
+  assert.equal(renewed.key, first.key)
+  assert.equal(renewed.payload.giftId, 'diamond:3')
+  assert.equal(renewed.payload.giftName, '续费钻粉 · 5个月')
+  assert.equal(renewed.payload.giftReferencePrice, 997.5)
+  assert.equal(renewed.payload.giftPrice, undefined)
+})
+
+test('官方标价到达时保留记录已有的平台金额', () => {
+  for (const giftPrice of [128, 0]) {
+    const s = new GiftPresentationStore()
+    s.add({ ...payload(), giftPrice, giftPriceSource: 'platform' })
+    s.updateCatalog(catalog())
+    const p = s.snapshot()[0].payload
+    assert.equal(p.giftPrice, giftPrice)
+    assert.equal(p.giftPriceSource, 'platform')
+    assert.equal(p.giftReferencePrice, 654)
+  }
 })
 
 test('钻粉四档边界与官网一致，未知专属 eid 回退该月份官方默认效果', () => {
@@ -118,8 +144,10 @@ test('缺少或非法月数、价格保持未知，不用展示贡献值或广�
     const s = new GiftPresentationStore(); s.updateCatalog(catalog())
     const p = payload({ mn, price: '65400', pc: '65400' }); s.add(p)
     assert.equal(p.giftSubscriptionMonths, undefined)
-    assert.equal(s.snapshot()[0].payload.giftReferencePrice, undefined)
-    assert.equal(s.snapshot()[0].payload.giftPrice, undefined)
+    const presented = s.snapshot()[0].payload
+    assert.equal(presented.giftReferencePrice, undefined)
+    assert.equal(presented.giftPrice, undefined)
+    assert.equal(interactionStatus(presented).label, '月数未提供')
   }
   for (const dgb_price of [undefined, '', ' ', false, 0, -1, 2.5, Infinity, '218000000000']) {
     const invalid = diamondGiftCatalogFromResponses({ data: { dgb_price } }, broadcasts, properties)

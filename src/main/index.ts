@@ -768,6 +768,8 @@ async function startDouyu(): Promise<void> {
           }
           while (requests.size > 200) requests.delete(requests.values().next().value!)
           void refreshRoomInfoForUnknownGift()
+        } else if (gift.giftKind === 'diamond' && gift.giftSubscriptionMonths != null && resolved.meta?.subscription?.monthlyPriceYuan == null) {
+          void refreshRoomInfoForUnknownGift()
         }
         if (gift.sourceGiftId && !roomGiftCatalog.has(gift.sourceGiftId)) {
           requestedGiftIds.add(gift.sourceGiftId)
