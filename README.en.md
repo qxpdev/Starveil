@@ -26,8 +26,8 @@ Also known as 星幕. Built with Electron and TypeScript for **Windows 10 / 11 x
 - Edge messages arrive immediately and move upward together. A gift can remain at the top while messages below continue moving.
 - Transparent gift rows, clear amounts and value colors. Lottery spending, received rewards and unknown prices remain distinct.
 - Douyu gift skins, official banners, VAP and SVGA animations with quality levels and independent controls, matched to the actual event and catalog. Unsupported animation formats fall back to images.
-- Diamond fan opening and renewal messages show subscription months and the official reference price. Reference prices are never counted as actual spending.
-- High-energy, moderator, selected-user and keyword chat highlights with separate appearance and animation controls.
+- Diamond fan subscriptions and renewals show the standard price for the announced number of months. Promotional charges depend on the order. The standard price is excluded from spending totals.
+- High-energy, moderator, selected-user and keyword chat highlights with separate appearance and animation controls. High-energy messages show the price in Fish Fins when Douyu provides it.
 - Standard, diamond fan, meme and room emotes, with plain text fallback.
 - An optional persistent statistics bar with independent position, size and opacity.
 - Daily records, per-user gifts and recorded spending, optional chat history, and Excel export.

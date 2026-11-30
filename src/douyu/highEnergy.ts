@@ -8,6 +8,8 @@ interface HighEnergyReference {
   nick: string
   avatar?: string
   content?: string
+  realPriceFishFin?: number
+  priceFishFin?: number
 }
 
 export interface HighEnergyEvent {
@@ -26,6 +28,15 @@ function identifier(value: unknown): string {
   return /^[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : ''
 }
 
+/** 斗鱼高能详情的 realPrice 和 price 都以百分之一鱼翅为单位。 */
+function fishFin(value: unknown): number | undefined {
+  const amount = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+  return typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 ? amount / 100 : undefined
+}
+
+// 官网与高能共用队列的陪玩订单单独展示，订单价格不属于弹幕。
+function isCompanionOrder(bizType: unknown): boolean { return bizType === 1 || bizType === '1' }
+
 /**
  * 官网 HighEnergyServices.userList/anchorList:
  * voice_trlt / anchor_voice_trlt 的 mtype=2 为新增，list 为两层 STT 数组。
@@ -38,21 +49,24 @@ export function parseHighEnergyEvent(fields: Record<string, string>, roomId: str
   if (fields.rid && fields.rid !== roomId) return { action, records }
   for (const item of parseDouyuList(fields.list || '')) {
     const id = identifier(item.vrId)
-    if (!id || (item.rid && item.rid !== roomId)) continue
+    if (!id || (item.rid && item.rid !== roomId) || isCompanionOrder(item.bizType)) continue
     records.push({ id, roomId, nick: text(item.un), userId: identifier(item.uid) || undefined,
-      avatar: text(item.uat) || undefined, content: text(item.content) || undefined })
+      avatar: text(item.uat) || undefined, content: text(item.content) || undefined,
+      realPriceFishFin: fishFin(item.realPrice), priceFishFin: fishFin(item.price) })
   }
   return { action, records }
 }
 
-/** batchVoiceDetail 返回的 content 才是发送正文，不把语音 URL、昵称或礼物名当正文。 */
+/** content 来自该记录的公开详情或原广播，鱼翅金额优先采用 realPrice。 */
 export function highEnergyChat(detail: unknown, reference: HighEnergyReference): ChatMessage | null {
   const data = record(detail)
   if (identifier(data.voiceRecordId) !== reference.id) return null
   const roomId = identifier(data.rid ?? data.roomId)
   if (roomId && roomId !== reference.roomId) return null
-  const content = text(data.content)
+  const content = text(data.content) || reference.content
   if (!content || content.length > 10_000) return null
+  const price = data.realPrice !== undefined ? fishFin(data.realPrice) : reference.realPriceFishFin ??
+    (data.price !== undefined ? fishFin(data.price) : reference.priceFishFin)
   return {
     messageId: 'high-energy:' + reference.roomId + ':' + reference.id,
     roomId: reference.roomId,
@@ -60,7 +74,8 @@ export function highEnergyChat(detail: unknown, reference: HighEnergyReference):
     nick: text(data.userNick) || reference.nick || '观众',
     avatar: text(data.userIcon) || reference.avatar,
     text: content,
-    isHighEnergy: true
+    isHighEnergy: true,
+    ...(price !== undefined ? { highEnergyPriceFishFin: price } : {})
   }
 }
 
@@ -81,7 +96,7 @@ async function boundedJson(response: Response): Promise<unknown> {
   } finally { await reader.cancel() }
 }
 
-/** 仅在新广播缺少正文时读取官方详情；访客 CSRF 仅存内存，不使用或保存登录资料。 */
+/** 新广播缺少正文或实际鱼翅金额时读取官方详情；访客 CSRF 仅存内存。 */
 export class HighEnergyReader {
   private pending = new Map<string, HighEnergyReference>()
   private seen = new Set<string>()
@@ -104,13 +119,14 @@ export class HighEnergyReader {
       }
       if (this.seen.has(ref.id)) continue
       this.seen.add(ref.id)
-      if (ref.content) {
-        const chat = highEnergyChat({ voiceRecordId: ref.id, content: ref.content }, ref)
-        if (chat) this.onMessage(chat)
-      } else this.pending.set(ref.id, ref)
+      if (ref.content && ref.realPriceFishFin !== undefined) this.emitBroadcast(ref)
+      else this.pending.set(ref.id, ref)
     }
-    // 这些只是待补正文的请求，不占屏幕位置，也不阻塞普通消息。
-    while (this.pending.size > 100) this.pending.delete(this.pending.keys().next().value!)
+    while (this.pending.size > 100) {
+      const ref = this.pending.values().next().value!
+      this.pending.delete(ref.id)
+      this.emitBroadcast(ref)
+    }
     while (this.seen.size > 2000) {
       const id = this.seen.values().next().value!
       this.seen.delete(id); this.removed.delete(id)
@@ -118,23 +134,31 @@ export class HighEnergyReader {
     if (this.pending.size && !this.timer && !this.work) this.timer = setTimeout(() => { void this.flush() }, 80)
   }
 
+  private emitBroadcast(ref: HighEnergyReference): void {
+    if (!ref.content || this.removed.has(ref.id) || this.controller.signal.aborted) return
+    const chat = highEnergyChat({ voiceRecordId: ref.id }, ref)
+    if (chat) this.onMessage(chat)
+  }
+
   flush(): Promise<void> {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     if (this.work) return this.work
     if (this.controller.signal.aborted || !this.pending.size) return Promise.resolve()
-    const references = [...this.pending.values()].slice(0, 40)
-    for (const ref of references) this.pending.delete(ref.id)
-    this.work = this.resolve(references).catch(error => {
+    const requested = new Map([...this.pending].slice(0, 40))
+    for (const id of requested.keys()) this.pending.delete(id)
+    this.work = this.resolve(requested).catch(error => {
       if (!this.controller.signal.aborted) this.onError(error instanceof Error ? error : new Error(String(error)))
     }).finally(() => {
+      for (const ref of requested.values()) this.emitBroadcast(ref)
       this.work = null
       if (this.pending.size && !this.controller.signal.aborted) this.timer = setTimeout(() => { void this.flush() }, 80)
     })
     return this.work
   }
 
-  private async resolve(references: HighEnergyReference[]): Promise<void> {
+  private async resolve(requested: Map<string, HighEnergyReference>): Promise<void> {
+    const references = [...requested.values()]
     const origin = 'https://www.douyu.com'
     const headers = { 'User-Agent': 'Mozilla/5.0', Referer: origin + '/pages/high-energy-barrage',
       'X-Requested-With': 'XMLHttpRequest' }
@@ -157,11 +181,16 @@ export class HighEnergyReader {
     if (Number(result.error) !== 0) throw new Error('斗鱼暂未返回高能弹幕正文')
     const records = record(result.data).recordList
     if (!Array.isArray(records)) return
-    const requested = new Map(references.map(ref => [ref.id, ref]))
     for (const detail of records.slice(0, 100)) {
-      const ref = requested.get(identifier(record(detail).voiceRecordId))
+      const data = record(detail)
+      const ref = requested.get(identifier(data.voiceRecordId))
       if (!ref || this.removed.has(ref.id) || this.controller.signal.aborted) continue
-      const chat = highEnergyChat(detail, ref)
+      if (isCompanionOrder(data.bizType)) {
+        const roomId = identifier(data.rid ?? data.roomId)
+        if (!roomId || roomId === ref.roomId) requested.delete(ref.id)
+        continue
+      }
+      const chat = highEnergyChat(data, ref)
       if (chat) { requested.delete(ref.id); this.onMessage(chat) }
     }
   }

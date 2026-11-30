@@ -6,7 +6,7 @@ import { chatExclusionReason } from '../src/shared/chatPolicy'
 import { SessionStats } from '../src/main/sessionStats'
 
 // 协议依据：官网 live-next-player-aside_a1dae71.js 的 HighEnergyServices，
-// 正文依据：high-energy-barrage-master/useGetBarrageDetail-0261db9a.js。
+// 金额依据：高能页面 Details-837c9f06.js 取 realPrice / price 后除以 100，0 显示免费。
 const escape = (value: string): string => value.replace(/@/g, '@A').replace(/\//g, '@S')
 const stt = (fields: Record<string, string>): string => Object.entries(fields).map(([key, value]) => key + '@=' + escape(value) + '/').join('')
 function event(items: Record<string, string>[], mtype = '2', type = 'voice_trlt', rid = '84452') {
@@ -43,12 +43,13 @@ test('只采集当前房间的公开新增高能记录，不把初始化、审�
   reader.accept(event([{ vrId: 'removed', content: '已撤下' }]))
   reader.accept(event([{ vrId: 'foreign', content: '别的房间' }], '2', 'voice_trlt', '999'))
   reader.accept(event([{ vrId: 'foreign-inner', rid: '999', content: '别的房间' }]))
-  reader.accept(event([{ vrId: 'current', uid: '9', content: '公开正文' }]))
+  reader.accept(event([{ vrId: 'current', uid: '9', content: '公开正文', realPrice: '0', price: '3000' }]))
   reader.accept(event([{ vrId: 'current', uid: '9', content: '公开正文' }], '2', 'anchor_voice_trlt'))
   await reader.flush()
   reader.stop()
   assert.equal(messages.length, 1)
   assert.equal(messages[0]!.text, '公开正文')
+  assert.equal(messages[0]!.highEnergyPriceFishFin, 0)
   assert.equal(requests, 0)
 })
 
@@ -79,6 +80,7 @@ test('高能正文通过官方只读详情取得，保留用户归属并去重�
   const chat = messages[0]!
   assert.equal(chat.userId, '7')
   assert.equal(chat.nick, '发送者')
+  assert.equal(chat.highEnergyPriceFishFin, 30)
   assert.equal(chatExclusionReason(chat, '84452', true), null)
   assert.equal(chatExclusionReason({ ...chat, roomId: '999' }, '84452', true), 'otherRoom')
   const stats = new SessionStats()
@@ -87,6 +89,56 @@ test('高能正文通过官方只读详情取得，保留用户归属并去重�
   assert.equal(stats.snapshot().danmakuCount, 1)
   assert.equal(stats.snapshot().giftValue, 0)
   assert.equal(stats.snapshot().giftCount, 0)
+})
+
+test('高能金额使用这条记录的鱼翅实价，缺字段才取档位价格', () => {
+  const ref = event([{ vrId: 'p', price: '9000' }]).records[0]!
+  const chat = (prices: Record<string, unknown>) => highEnergyChat({ voiceRecordId: 'p', content: '留言', ...prices }, ref)!
+  assert.equal(chat({ realPrice: '1995', price: 3000 }).highEnergyPriceFishFin, 19.95)
+  assert.equal(chat({ realPrice: 0, price: 3000 }).highEnergyPriceFishFin, 0)
+  assert.equal(chat({ price: 3000 }).highEnergyPriceFishFin, 30)
+  assert.equal(chat({}).highEnergyPriceFishFin, 90)
+  for (const invalid of [null, '', ' ', false, -1, 0.5, Infinity, '1e4', '9007199254740993']) {
+    assert.equal(chat({ realPrice: invalid, price: 3000 }).highEnergyPriceFishFin, undefined)
+  }
+})
+
+test('带正文的广播仍查询优惠后金额；缺行、缺价及同通道陪玩订单分别处理', async () => {
+  const messages: ChatMessage[] = []
+  const reader = new HighEnergyReader(message => messages.push(message), async input =>
+    String(input).endsWith('getCsrfCookie') ? json({ error: 0 }, { 'set-cookie': 'acf_ccn=test' }) :
+      json({ error: 0, data: { recordList: [
+        { voiceRecordId: 'discount', realPrice: 1250, price: 3000 },
+        { voiceRecordId: 'companion', bizType: 1, price: 4000, content: '订单' }
+      ] } }))
+  reader.accept(event([
+    { vrId: 'discount', content: '已获优惠', price: '3000' },
+    { vrId: 'listed', content: '广播带价', price: '1500' },
+    { vrId: 'missing', content: '正文可见', style: '3' },
+    { vrId: 'companion', content: '订单' },
+    { vrId: 'order-event', bizType: '1', content: '订单', realPrice: '2000' }
+  ]))
+  await reader.flush()
+  reader.stop()
+  assert.deepEqual(messages.map(m => [m.text, m.highEnergyPriceFishFin]), [
+    ['已获优惠', 12.5], ['广播带价', 15], ['正文可见', undefined]
+  ])
+})
+
+test('查价失败保留广播正文和已有价格，重复通知和查询期间撤回的记录不再展示', async () => {
+  const messages: ChatMessage[] = [], errors: Error[] = []
+  let reject!: (error: Error) => void
+  const reader = new HighEnergyReader(message => messages.push(message),
+    () => new Promise<Response>((_, fail) => { reject = fail }), error => errors.push(error))
+  reader.accept(event([{ vrId: 'kept', content: '仍然显示', price: '3000' }, { vrId: 'removed', content: '撤回' }]))
+  const work = reader.flush()
+  reader.accept(event([{ vrId: 'removed' }], '3'))
+  reader.accept(event([{ vrId: 'kept', content: '重复' }], '2', 'anchor_voice_trlt'))
+  reject(new Error('资料暂不可用'))
+  await work
+  reader.stop()
+  assert.deepEqual(messages.map(m => [m.text, m.highEnergyPriceFishFin]), [['仍然显示', 30]])
+  assert.equal(errors.length, 1)
 })
 
 test('详情只取 content，不拿昵称、语音地址、礼物名或空正文冒充弹幕', () => {
@@ -106,7 +158,7 @@ test('切换房间或关闭后，晚到详情不再送入弹幕和统计', async
     markStarted()
     return new Promise<Response>(resolve => { resolveDetail = resolve })
   })
-  reader.accept(event([{ vrId: 'late' }]))
+  reader.accept(event([{ vrId: 'late', content: '已有正文也不能在切换后补出' }]))
   const work = reader.flush()
   await started
   reader.stop()

@@ -42,6 +42,7 @@ export function tryParseChatChunk(raw: string): ChatMessage | null {
 export interface ChatMessage {
   /** 官方高能记录的正文，与普通 dms 过滤规则分开处理。 */
   isHighEnergy?: boolean
+  highEnergyPriceFishFin?: number
   messageId?: string
   roomId?: string
   /** 斗鱼 uid，用于去重统计发言人数。 */

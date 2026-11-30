@@ -721,6 +721,7 @@ async function startDouyu(): Promise<void> {
         nick: msg.nick || '观众',
         text: msg.text,
         ...(msg.isHighEnergy ? { isHighEnergy: true } : {}),
+        ...(msg.highEnergyPriceFishFin !== undefined ? { highEnergyPriceFishFin: msg.highEnergyPriceFishFin } : {}),
         ...(msg.col ? { col: msg.col } : {}),
         ...(msg.avatar ? { avatar: msg.avatar } : {}),
         ...(msg.level ? { level: msg.level } : {}),

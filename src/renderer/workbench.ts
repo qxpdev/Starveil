@@ -94,7 +94,7 @@ export function installWorkbench(openSettings: (section: string) => Promise<void
       const reward = node('span'); reward.append(node('small', '', '奖励'), document.createTextNode(rewardAmount(p)))
       amount.append(input, reward)
     } else if (p.giftPrice == null && p.giftReferencePrice != null) {
-      amount.append(node('small', '', '官方标价'), document.createTextNode(money(p.giftReferencePrice)))
+      amount.append(node('small', '', status.label), document.createTextNode(money(p.giftReferencePrice)))
     } else amount.textContent = p.giftKind === 'diamond' || p.giftKind === 'noble'
       ? p.giftPrice == null ? '金额未提供' : rewardAmount(p)
       : giftQuantity(p) ? rewardAmount(p) : '身份互动'
@@ -171,7 +171,7 @@ export function installWorkbench(openSettings: (section: string) => Promise<void
       : p.giftKind === 'diamond'
         ? [metric(p.giftSubscriptionAction === 'renew' ? '续费时长' : '开通时长', p.giftSubscriptionMonths ? `${count(p.giftSubscriptionMonths)} 个月` : '未提供', '按本次开通或续费消息记录'),
           p.giftPrice == null
-            ? metric(p.giftReferencePrice == null ? '消费金额' : '官方标价', p.giftReferencePrice == null ? '未提供' : money(p.giftReferencePrice), p.giftReferencePrice == null ? '平台消息没有提供实付金额' : '本次时长对应的官方标准价')
+            ? metric(p.giftReferencePrice == null ? '消费金额' : status.label, p.giftReferencePrice == null ? '未提供' : money(p.giftReferencePrice), p.giftReferencePrice == null ? '平台消息没有提供实付金额' : '本次月数对应的常规标价')
             : metric('消费金额', rewardAmount(p), '按平台确认的金额记录')]
         : [metric('收到数量', count(giftQuantity(p)), '件礼物'), metric('礼物金额', rewardAmount(p), p.giftPriceSource === 'manual' ? '使用手动单价' : p.giftIsFree ? '平台确认为免费' : p.giftPrice == null ? '单价尚未确认' : '使用官方单价')]))
     el('detailStatus').textContent = status.label; el('detailStatus').dataset.tone = status.tone
@@ -180,7 +180,7 @@ export function installWorkbench(openSettings: (section: string) => Promise<void
     el('detailPricing').textContent = s
       ? s.unpricedRewardCount ? `另有 ${count(s.unpricedRewardCount)} 件奖励价格未确认，显示金额仅包含已确认部分。` : s.rewardCount ? '奖励金额按实际奖品单价计算，投入金额单独列出。' : '尚未收到的奖励不计作零元，也不会按概率推算。'
       : p.giftKind === 'diamond' && p.giftPrice == null
-        ? p.giftReferencePrice != null ? '官方标价仅供参考，可能与本次实付不同。消息没有提供实付金额，因此标价不计入消费统计。' : '开通或续费已记录；平台消息没有提供实付金额，因此不按套餐价格推算消费。'
+        ? status.description
         : p.giftPrice == null && !p.giftIsFree ? '价格与归属分别核对；单价缺失不会影响礼物数量。' : '金额不代表主播实际结算收入。'
     const rewards = (s?.rewards || []).map(reward => {
       const item = node('div'); item.append(node('span', '', `${reward.name} ×${count(reward.count)}`), node('strong', '', money(reward.value))); return item

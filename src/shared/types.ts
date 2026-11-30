@@ -50,6 +50,8 @@ export interface DanmakuPayload {
   text: string
   /** 经官方高能广播或其公开详情取得的文字。 */
   isHighEnergy?: boolean
+  /** 斗鱼高能详情的鱼翅金额，0 表示免费。 */
+  highEnergyPriceFishFin?: number
   /** 斗鱼弹幕颜色等级（`col` 字段），如 "1"～"6" */
   col?: string
   /** 斗鱼用户头像标识（`ic` 字段），也可直接传入完整头像 URL */

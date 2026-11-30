@@ -85,13 +85,13 @@ test('钻粉目录晚到补齐官方标价和素材，保留开通动作，不�
   assert.equal(after.payload.giftVideo, video.replace('month1', 'month3'))
   assert.match(after.payload.giftBanner!, /2_0b474c3\.webp$/)
   assert.match(after.payload.giftStaticImage!, /logo2_84554bb\.webp$/)
-  assert.equal(interactionStatus(after.payload).label, '官方标价')
+  assert.equal(interactionStatus(after.payload).label, '常规标价')
   assert.equal(interactionStatus(after.payload).needsReview, false)
 })
 
 test('续费标价按官方当前月价和广播实际月数自动更新，与素材档位分别计算', () => {
   const s = new GiftPresentationStore()
-  s.add(payload({ type: 'dfrbc', mn: '5' }), 1000)
+  s.add(payload({ type: 'dfrbc', mn: '5', eid: '6011', price: '13800', pc: '13800' }), 1000)
   const first = s.snapshot()[0]
   const updated = diamondGiftCatalogFromResponses({ data: { dgb_price: '19950' } }, broadcasts, properties)
   s.updateCatalog(updated)
@@ -101,6 +101,7 @@ test('续费标价按官方当前月价和广播实际月数自动更新，与�
   assert.equal(renewed.payload.giftName, '续费钻粉 · 5个月')
   assert.equal(renewed.payload.giftReferencePrice, 997.5)
   assert.equal(renewed.payload.giftPrice, undefined)
+  assert.equal(interactionStatus(renewed.payload).label, '常规标价')
 })
 
 test('官方标价到达时保留记录已有的平台金额', () => {

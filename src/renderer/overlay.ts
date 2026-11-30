@@ -208,7 +208,7 @@ function normalizedText(payload: DanmakuPayload): string {
 function messageKey(payload: DanmakuPayload): string {
   const text = normalizedText(payload)
   if (payload.kind === 'fans' || payload.giftKind === 'fans') return 'fans:' + (payload.userId || payload.nick) + ':' + text
-  if (payload.isHighEnergy) return 'high-energy:' + (payload.userId || payload.nick) + ':' + text
+  if (payload.isHighEnergy) return `high-energy:${payload.highEnergyPriceFishFin ?? ''}:${payload.userId || payload.nick}:${text}`
   if (!isGift(payload)) return `danmaku:${text}`
   const giftIdentity = String(payload.giftId ?? '').trim() || text
   // 礼物只能合并同一个用户的同一种礼物，避免把不同观众的数量算到一起。
@@ -447,10 +447,17 @@ function createMessageRow(
   if (spotlight) {
     row.classList.add('chat-spotlight', `chat-spotlight--${spotlight.kind}`)
     row.classList.toggle('chat-spotlight-motion', cfg.chatHighlightAnimation && cfg.motionEnabled)
-    if (spotlight.kind !== 'moderator' || !payload.isRoomAdmin || payload.isSuper || !hasChatModule(cfg, 'moderator')) {
+    const hasModeratorIcon = spotlight.kind === 'moderator' && payload.isRoomAdmin && !payload.isSuper && hasChatModule(cfg, 'moderator')
+    if (spotlight.kind !== 'energy' && !hasModeratorIcon) {
       appendSpan(info, 'item chat-spotlight-label', spotlight.label)
     }
-  } else if (payload.isHighEnergy) appendSpan(info, 'item high-energy-label', '高能')
+  }
+  if (payload.isHighEnergy) {
+    const price = payload.highEnergyPriceFishFin
+    const label = price == null ? '高能' : price === 0 ? '高能 免费' : `高能 ${price}鱼翅`
+    const badge = appendSpan(info, spotlight?.kind === 'energy' ? 'item chat-spotlight-label' : 'item high-energy-label', label)
+    badge.title = price == null ? '斗鱼未提供这条高能弹幕的价格' : '斗鱼公布的本条高能弹幕价格'
+  }
   const username = appendSpan(
     info,
     `item username${payload.isSuper ? ' is-super' : ''}`,
@@ -600,9 +607,10 @@ function createGiftRow(payload: DanmakuPayload, cfg: AppConfig, loadBanner: bool
   else if (payload.giftIsFree || payload.giftPrice === 0) appendSpan(priceParent, 'highlight-row__price is-pending', '免费')
   else if (payload.giftReferencePrice != null) {
     const price = appendSpan(priceParent, 'highlight-row__price is-reference')
-    appendSpan(price, 'gift-value-label', '官方标价')
+    const status = interactionStatus(payload)
+    appendSpan(price, 'gift-value-label', status.label)
     numberSpan(price, 'gift-amount', payload.giftReferencePrice, '¥')
-    price.title = interactionStatus(payload).description
+    price.title = status.description
   }
   else if (payload.giftKind === 'diamond' || payload.giftKind === 'noble') appendSpan(priceParent, 'highlight-row__price is-pending', interactionStatus(payload).label)
   else if (payload.giftKind === 'unknown') appendSpan(priceParent, 'highlight-row__price is-pending', '价格未确认')
@@ -715,8 +723,9 @@ function createHighlightRow(item: GiftDisplayGroup, cfg: AppConfig, loadBanner =
       let amount: HTMLElement
       if (value > 0) amount = numberSpan(line, 'gift-group-value', value, '¥')
       else if (payload.giftPrice == null && payload.giftReferencePrice != null) {
-        amount = numberSpan(line, 'gift-group-value', payload.giftReferencePrice, '官方标价 ¥')
-        amount.title = interactionStatus(payload).description
+        const status = interactionStatus(payload)
+        amount = numberSpan(line, 'gift-group-value', payload.giftReferencePrice, `${status.label} ¥`)
+        amount.title = status.description
       } else {
         const label = giftValueTier(payload) === 'free' ? '免费' : payload.giftKind === 'diamond' ? interactionStatus(payload).label : '待确认'
         amount = appendSpan(line, 'gift-group-value', label)

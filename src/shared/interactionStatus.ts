@@ -46,6 +46,7 @@ export function interactionStatus(payload: DanmakuPayload): InteractionStatus {
     return { label: '已关联', description: '按同一用户、官方玩法来源和近期投入关联，金额随实际收到的奖励累计。', tone: 'success', needsReview: false }
   }
   if ((payload.giftKind === 'diamond' || payload.giftKind === 'noble') && payload.giftPrice == null) {
+    if (payload.giftKind === 'diamond' && payload.giftReferencePrice != null) return { label: '常规标价', description: '按斗鱼常规月价乘以本次月数计算。活动优惠以购买时的结算价为准。广播未提供订单实付，标价不计入消费统计。', tone: 'neutral', needsReview: false }
     if (payload.giftReferencePrice != null) return { label: '官方标价', description: '按斗鱼公布的月价和本次月数计算。广播未提供实付金额，标价不计入消费统计。', tone: 'neutral', needsReview: false }
     if (payload.giftKind === 'diamond') return payload.giftSubscriptionMonths == null
       ? { label: '月数未提供', description: '这条广播缺少有效月数，无法计算本次开通或续费的总标价。', tone: 'neutral', needsReview: false }
