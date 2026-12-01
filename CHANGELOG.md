@@ -8,8 +8,19 @@ Historical entries describe each version at the time. See the README for current
 - 修复 1.17.1 主界面与设置切换响应慢的问题。移除每次切换时的截图、临时覆盖页和绘制等待；设置在后台加载一次，之后在原窗口中直接切换已加载的页面。
 - 保留设置分类与滚动位置，主界面和设置双向同步配置；显示器、存储和历史信息在显示后刷新，不阻塞页面切换。
 - 补齐缓存设置页的窗口控制、外观预览和历史／缓存操作权限；连续切换复用同一页面，关闭主窗口时释放，设置进程异常后可重新进入。
+- 斗鱼在本次送礼触发可播放的官方大动画时，使用同一画面作为可见弹幕卡和礼物卡的背景。播放与礼物金额无关，保留礼物位原有动效与卡片间距。
+- 钻粉使用普通礼物卡片样式，区分平台提供的实付价和官方常规标价。高能弹幕显示官方提供的鱼翅价格，并移除左侧黄线。
+- 主窗口和托盘显示「星幕」。更新检查区分 GitHub 访问被拒和请求限流。
 
-English: Removes the slow screenshot transition introduced in 1.17.1. Home and settings stay loaded in the same native window for immediate switching, with synchronized settings, preserved scroll positions, and correct window controls and resource cleanup.
+English: Home and settings stay loaded in the same native window for faster switching. Playable official gift effects can animate the shared card background without a price threshold. Diamond subscriptions use the gift card layout and distinguish confirmed payments from listed prices. High-energy chat shows the official price when available. The Windows window and tray show 星幕, and the update checker distinguishes access denial from rate limiting.
+
+### 从 1.10.4 升级 / Upgrading from 1.10.4
+
+- 可以直接运行 1.17.2。新增的 ZIP 便携版完整解压后即可运行，无需在每次启动时解包。
+- 直播工作台支持查询近期互动和核对礼物价格；官方玩法的投入和奖励分别展示，统计可在今日累计与本次运行之间切换。
+- 设置已按使用场景重新分组，弹幕、礼物和统计栏的外观可分别调整。
+
+English: You can upgrade directly from 1.10.4. Newer versions add an extract-once portable ZIP, a live workbench for reviewing interactions and gift prices, today/session statistics, and separate appearance controls for chat, gifts, and statistics.
 
 ## 1.17.1
 
