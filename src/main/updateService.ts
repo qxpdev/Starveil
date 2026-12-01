@@ -27,8 +27,22 @@ export async function checkForUpdates(forceRefresh: boolean): Promise<UpdateChec
         signal: AbortSignal.timeout(15_000), headers: { Accept: 'application/vnd.github+json', 'User-Agent': `${APP_NAME}/${currentVersion}` }, credentials: 'omit'
       })
       if (!response.ok) {
-        errorKind = response.status === 404 ? 'unavailable' : response.status === 403 || response.status === 429 ? 'rate-limit' : 'network'
-        throw new Error(errorKind === 'unavailable' ? '暂时未找到可用的正式版本，请稍后重试或查看 Starveil 发布页。' : errorKind === 'rate-limit' ? 'GitHub 暂时限制请求，请稍后重试。' : `更新服务暂不可用（${response.status}）`)
+        const { status, headers } = response
+        const rateLimited = status === 429 || (status === 403 && (
+          headers.get('x-ratelimit-remaining') === '0' ||
+          headers.has('retry-after') ||
+          /rate limit exceeded|exceeded (?:a |the )?(?:secondary |API )?rate limit/i.test(await response.text())
+        ))
+        if (rateLimited) {
+          errorKind = 'rate-limit'
+          throw new Error('GitHub 暂时限制请求，请稍后重试。')
+        }
+        if (status === 403 || status === 404) {
+          errorKind = 'unavailable'
+          throw new Error(status === 403 ? 'GitHub 拒绝了本次更新检查，请稍后重试或查看 Starveil 发布页。'
+            : '暂时未找到可用的正式版本，请稍后重试或查看 Starveil 发布页。')
+        }
+        throw new Error(`更新服务暂不可用（${status}）`)
       }
       errorKind = 'invalid'
       result = parseRelease(await response.json(), currentVersion, sourceUrl)
