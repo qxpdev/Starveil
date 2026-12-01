@@ -1,12 +1,16 @@
 .message-row.chat-spotlight {
   --spotlight-color: #a3e8cd;
+  --spotlight-outline: inset 0 0 0 1px color-mix(in srgb, var(--spotlight-color) 25%, transparent);
   position: relative;
   isolation: isolate;
   border-radius: var(--gift-radius, 14px);
-  box-shadow: inset 2px 0 0 var(--spotlight-color), inset 0 0 0 1px color-mix(in srgb, var(--spotlight-color) 25%, transparent);
+  box-shadow: inset 2px 0 0 var(--spotlight-color), var(--spotlight-outline);
   background-image: linear-gradient(105deg, color-mix(in srgb, var(--spotlight-color) 15%, transparent), transparent 72%);
 }
-.message-row.chat-spotlight--energy { --spotlight-color: #ffd48e; }
+.message-row.chat-spotlight--energy {
+  --spotlight-color: #ffd48e;
+  box-shadow: var(--spotlight-outline);
+}
 .message-row.chat-spotlight--moderator {
   --spotlight-color: #90def3;
   box-shadow: none;
