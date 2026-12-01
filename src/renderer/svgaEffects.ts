@@ -6,7 +6,7 @@ import { legacySvgaVideo, scaleSvgaVideo, validateSvgaVideo } from '../shared/sv
 import type { AppConfig } from '../shared/config'
 
 /** 结束、取消和超时走同一清理路径，不遗留下载、Worker 或 ImageBitmap。 */
-export async function playSvga(host: HTMLElement, url: string, signal: AbortSignal, quality: AppConfig['giftAnimationQuality']): Promise<void> {
+export async function playSvga(url: string, signal: AbortSignal, quality: AppConfig['giftAnimationQuality'], publish: (frame: HTMLCanvasElement | null) => void): Promise<void> {
   const response = await fetch(`xingmu-gift://media/?url=${encodeURIComponent(url)}`, { signal, credentials: 'omit' })
   const legacy = response.headers.get('content-type')?.includes('application/json')
   const bytes = await readGiftVideoBytes(response)
@@ -38,18 +38,17 @@ export async function playSvga(host: HTMLElement, url: string, signal: AbortSign
     player = new Player({ container: canvas, loop: 1, isCacheFrames: false, isUseIntersectionObserver: false, isOpenNoExecutionDelay: false })
     await waitFor(player.mount(data))
     signal.throwIfAborted()
-    host.appendChild(canvas)
     await waitFor(new Promise<void>(resolve => {
-      player!.onProcess = () => host.parentElement?.classList.add('is-playing')
+      player!.onProcess = () => publish(canvas)
       player!.onEnd = resolve
       player!.start()
     }))
   } finally {
+    publish(null)
     worker?.terminate()
     if (blobUrl) URL.revokeObjectURL(blobUrl)
     player?.destroy()
     for (const bitmap of Object.values(data?.images || {})) if (bitmap instanceof ImageBitmap) bitmap.close()
-    canvas.remove(); canvas.width = 1; canvas.height = 1
-    host.parentElement?.classList.remove('is-playing')
+    canvas.width = 1; canvas.height = 1
   }
 }

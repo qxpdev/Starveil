@@ -3,13 +3,14 @@ import { danmakuColorForCol } from '../shared/danmakuColor'
 import { EmoticonRenderer } from './emoticons'
 import type { DanmakuPayload, OverlayStatsPayload, GiftMetadata } from '../shared/types'
 import { giftCatalogKey } from '../shared/giftMetadata'
-import { GiftPresentationStore, giftQuantity } from '../shared/giftPresentation'
+import { GiftPresentationStore, giftQuantity, type GiftAnimationReceipt } from '../shared/giftPresentation'
 import { giftValueTier } from '../shared/giftAppearance'
 import { advanceFlowMotion, retargetFlowMotion, incomingBatchSize, motionSpeedScale, type MotionState } from '../shared/motion'
 import { EDGE_EXIT_MS, EDGE_EXIT_EASING, edgeReadComplete } from '../shared/edgeMotion'
 import { EdgeStage } from './edgeStage'
 import { giftDisplayProtected, groupGiftDisplay, type GiftDisplayGroup } from '../shared/giftDisplay'
 import { OfficialGiftEffects } from './giftEffects'
+import { SharedGiftBackground } from './sharedGiftBackground'
 import { appendLotteryEquation } from './lotteryCard'
 import { icon, hydrateIcons } from './icons'
 import { interactionStatus } from '../shared/interactionStatus'
@@ -62,6 +63,7 @@ interface HighlightEntry extends GiftDisplayGroup {
 const NORMAL_INCOMING_INTERVAL_MS = 300
 const STATUS_ROTATION_MS = 15_000
 const EXIT_FADE_MS = 220
+const GIFT_EFFECT_MAX_WAIT_MS = 35_000
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const exitAnimations = new Map<HTMLElement, Animation>()
 const completedExits = new Map<HTMLElement, () => void>()
@@ -102,7 +104,13 @@ function configureEdgeStages(cfg: AppConfig): void {
 
 const giftPresentation = new GiftPresentationStore()
 const giftEffects = new OfficialGiftEffects()
-document.addEventListener('visibilitychange', () => { if (document.hidden) giftEffects.stop() })
+const sharedGiftBackground = new SharedGiftBackground(root)
+const giftAnimationQueue = new Map<number, GiftAnimationReceipt & { giftKey: string }>()
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return
+  giftEffects.stop()
+  sharedGiftBackground.update(null)
+})
 window.addEventListener('pagehide', () => giftEffects.clear())
 let giftRenderDirty = false
 let nextGiftSyncAt = 0
@@ -708,7 +716,7 @@ function createHighlightRow(item: GiftDisplayGroup, cfg: AppConfig, loadBanner =
     const detail = appendSpan(line, 'gift-group-detail')
     const art = appendSpan(detail, 'gift-art')
     art.appendChild(createGiftImage(payload, 'gift-image'))
-    if (payload === item.payload && !payload.lotterySummary) appendSpan(art, 'gift-effect-host')
+    if (!payload.lotterySummary) appendSpan(art, 'gift-effect-host')
     const description = appendSpan(detail, 'gift-group-description')
     const name = appendSpan(description, 'gift-name', payload.giftName || '礼物')
     name.title = name.textContent!
@@ -1063,6 +1071,12 @@ function syncGiftHighlights(now: number): void {
   if (!config) return
   giftRenderDirty = false
   const presented = giftPresentation.snapshot(config.giftFold, { mode: config.giftComboMode, fallbackMs: config.giftComboWindowSec * 1000 }, 'activity')
+  for (const item of presented) for (const receipt of item.animationReceipts || []) {
+    if (now - receipt.at >= GIFT_EFFECT_MAX_WAIT_MS) continue
+    const queued = giftAnimationQueue.get(receipt.id)
+    if (queued) Object.assign(queued, receipt, { giftKey: item.key })
+    else giftAnimationQueue.set(receipt.id, { ...receipt, giftKey: item.key })
+  }
   const eligible = presented.filter(item => {
     if (hasWidgetModule(config!, 'highlight') && shouldHighlight(item.payload, config!)) return true
     // 未达到门槛的分项短时保留，允许后续开奖或补价达到门槛。
@@ -1178,7 +1192,7 @@ function enqueueDanmaku(payload: DanmakuPayload): void {
   const now = Math.max(Date.now(), lastDisplayEventAt + 0.01)
   lastDisplayEventAt = now
   if (isGift(payload)) {
-    if (!hasWidgetModule(config, 'highlight')) return
+    if (!hasWidgetModule(config, 'highlight') && !payload.giftEffectId && payload.giftKind !== 'diamond') return
     giftPresentation.add(payload, now)
     giftRenderDirty = true
     if (isEdgeMode()) syncGiftHighlights(now)
@@ -1480,6 +1494,7 @@ function applyConfig(next: AppConfig): void {
     previous[key as keyof AppConfig] !== next[key as keyof AppConfig]) ||
     !sameModules(previous.widgetModules, next.widgetModules)) giftRenderDirty = true
   if (!next.motionEnabled) for (const animation of exitAnimations.values()) animation.finish()
+  if (previous && !hasWidgetModule(previous, 'highlight') && hasWidgetModule(next, 'highlight')) giftPresentation.clear()
   for (let i = pendingMessages.length - 1; i >= 0; i -= 1) {
     const payload = pendingMessages[i]!.payload
     if ((!next.showFreeGifts && isGift(payload) && (payload.giftIsFree || payload.giftPrice === 0)) ||
@@ -1555,7 +1570,7 @@ function applyConfig(next: AppConfig): void {
   if (!needsConfigLayout(previous, next)) return
   if (!hasWidgetModule(next, 'highlight')) {
     while (highlightEntries.length) removeHighlight(highlightEntries[0]!)
-    giftPresentation.clear()
+    if (previous && hasWidgetModule(previous, 'highlight')) giftPresentation.clear()
   } else {
     for (const entry of [...highlightEntries]) {
       if (!shouldHighlight(entry.payload, next)) removeHighlight(entry, false, false)
@@ -1587,8 +1602,13 @@ function clearDanmaku(preserveGiftHistory = false): void {
   inboundPayloads.length = 0
   pendingMessages.length = 0
   // 切换显示方式/左右边缘只重建展示，后到的开奖仍需核对原投入。
-  if (!preserveGiftHistory) giftPresentation.clear()
-  giftEffects.clear()
+  if (preserveGiftHistory) giftEffects.stop()
+  else {
+    giftPresentation.clear()
+    giftAnimationQueue.clear()
+    giftEffects.clear()
+  }
+  sharedGiftBackground.update(null)
   giftRenderDirty = preserveGiftHistory
   nextGiftSyncAt = 0
   for (const entry of commonEntries) entry.parts.element.remove()
@@ -1706,8 +1726,20 @@ requestAnimationFrame(function tick(animationTs: number): void {
   } finally {
     edgeStage.endFrame()
   }
-  giftEffects.update(highlightEntries.map(entry => ({ element: entry.element, payload: entry.payload,
-    ready: !exitAnimations.has(entry.element) && (!isEdgeMode() || Number.isFinite(edgeStage.readableAt(entry.element)))
-  })), config, motionAllowed())
+  const now = Date.now()
+  for (const [id, receipt] of giftAnimationQueue) if (now - receipt.at >= GIFT_EFFECT_MAX_WAIT_MS) giftAnimationQueue.delete(id)
+  const readable = (element: HTMLElement): boolean =>
+    !exitAnimations.has(element) && (!isEdgeMode() || Number.isFinite(edgeStage.readableAt(element)))
+  const effectsEnabled = config.giftOfficialAnimation && motionAllowed()
+  const hasCards = commonEntries.length > 0 || highlightEntries.length > 0
+  giftEffects.update(effectsEnabled && hasCards ? Array.from(giftAnimationQueue.values(), receipt => {
+    const row = highlightEntries.find(entry => entry.gifts.some(gift => gift.key === receipt.giftKey))
+    const item = row && (row.gifts.length === 1 ? row.element
+      : row.element.querySelector(`.gift-group-item[data-gift-key="${CSS.escape(receipt.giftKey)}"]`))
+    const ready = !row || readable(row.element)
+    const host = item?.querySelector<HTMLElement>('.gift-effect-host') || undefined
+    return { key: receipt, payload: receipt.payload, element: host && row ? row.element : null, host, ready }
+  }) : [], config, effectsEnabled)
+  sharedGiftBackground.update(effectsEnabled ? giftEffects.frame : null)
   updateContentVisibility()
 })

@@ -3,6 +3,7 @@ import { giftCatalogKey, resolveGiftMetadata } from './giftMetadata'
 import { resolveOfficialGiftMedia } from './giftMedia'
 import { canAppendGift, giftComboWindow, type GiftComboOptions } from './giftCombo'
 import { isFreeGift } from './freeGifts'
+import { giftEffectIdentity } from './giftEffectSelection'
 
 export const LOTTERY_JOIN_MS = 6_000
 /** 游戏开奖可能经过多站或动画；仅凭已确认的来源/奖池延长等待，不改变投入分组。 */
@@ -23,6 +24,13 @@ export interface PresentedGift {
   sourceIds: number[]
   comboExpiresAt?: number
   comboWindowMs?: number
+  animationReceipts?: readonly GiftAnimationReceipt[]
+}
+
+export interface GiftAnimationReceipt {
+  id: number
+  at: number
+  payload: DanmakuPayload
 }
 
 export function giftQuantity(payload: DanmakuPayload): number {
@@ -63,6 +71,7 @@ function pricedPayload(payload: DanmakuPayload, catalog: ReadonlyMap<string, Gif
 
 interface GiftGroup extends PresentedGift {
   source?: GiftMetadata
+  effects?: Map<string, GiftAnimationReceipt>
   rewards: Map<string, { name: string; count: number; valueFen: number | null; image?: string }>
   lastInputAt?: number
   lastInput?: DanmakuPayload
@@ -252,6 +261,13 @@ export class GiftPresentationStore {
       }
       group.sourceIds.push(id)
       group.updatedAt = at
+      const animation = payload.giftVideo || payload.giftVideoMid || payload.giftVideoLow || payload.giftSvga
+      if (animation) {
+        // 只记录实际广播触发的效果。后续连击即使不带特效，也不能覆盖这一笔。
+        const effects = group.effects ??= new Map()
+        const effectKey = giftEffectIdentity(payload, animation)
+        if (!effects.has(effectKey)) effects.set(effectKey, { id, at, payload })
+      }
       if (!delayedReward) {
         group.comboWindowMs = windowMs
         group.comboExpiresAt = at + windowMs
@@ -312,6 +328,7 @@ export class GiftPresentationStore {
     }
     if (discarded.size) this.discard([...discarded])
     return groups.filter(group => group.sourceIds.some(id => !this.retired.has(id)))
-      .map(({ source: _source, rewards: _rewards, lastInput: _input, lastInputAt: _inputAt, lastInputRetiredAt: _retiredAt, ...group }) => group)
+      .map(({ source: _source, rewards: _rewards, lastInput: _input, lastInputAt: _inputAt, lastInputRetiredAt: _retiredAt, effects, ...group }) =>
+        effects ? { ...group, animationReceipts: [...effects.values()] } : group)
   }
 }

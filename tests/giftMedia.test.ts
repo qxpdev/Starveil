@@ -65,6 +65,23 @@ test('目录晚到时补齐官方动画，较弱价格来源不会抹掉素材�
   }
 })
 
+test('低价礼物的实际特效在连击合并和目录晚到后保持原始批次，同一效果只收一次', () => {
+  const store = new GiftPresentationStore()
+  const card = { kind: 'gift' as const, nick: '观众', userId: '7', text: '办卡', giftId: '20002' }
+  store.add({ ...card, giftCount: 1 }, 1000)
+  store.add({ ...card, giftEffectId: '20435', giftCount: 9 }, 1100)
+  store.add({ ...card, giftEffectId: '20435', giftCount: 9 }, 1200)
+  store.add({ ...card, giftCount: 1 }, 1300)
+  store.add({ kind: 'gift', nick: '另一位观众', userId: '8', text: '超级火箭', giftId: '20005', giftCount: 1 }, 1400)
+  assert.deepEqual(store.snapshot().flatMap(item => item.animationReceipts || []), [])
+
+  store.updateCatalog(giftCatalogFromList([gift, { ...gift, id: 20002, name: '办卡', priceInfo: { price: 600 },
+    effectInfo: { '0': {}, '20435': { mp4: { mp4Src: '/card.mp4' } } } }]))
+  const receipts = store.snapshot().flatMap(item => item.animationReceipts || [])
+  assert.deepEqual(receipts.map(({ at, payload }) => [at, payload.giftPrice, payload.giftCount, payload.giftVideo]),
+    [[1100, 6, 9, `${prefix}/card.mp4`]])
+})
+
 function atom(type: string, data: Uint8Array): Uint8Array {
   const result = new Uint8Array(data.byteLength + 8)
   new DataView(result.buffer).setUint32(0, result.byteLength)

@@ -94,7 +94,7 @@ async function fusionMaterials(info: VapInfo, payload: DanmakuPayload, signal: A
   } catch (error) { controller.abort(); throw error }
 }
 
-function createRenderer(canvas: HTMLCanvasElement, info: VapInfo, materials: ReadonlyMap<string, HTMLCanvasElement | HTMLImageElement>, viewport: () => AnimationBounds = () => [0, 0, info.width, info.height]): { draw: (video: HTMLVideoElement, mediaTime: number) => void; dispose: () => void } {
+function createRenderer(canvas: HTMLCanvasElement, info: VapInfo, materials: ReadonlyMap<string, HTMLCanvasElement | HTMLImageElement>): { draw: (video: HTMLVideoElement, mediaTime: number) => void; dispose: () => void } {
   const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true })
   if (!gl) throw new Error('透明动画渲染不可用')
   const vertex = gl.createShader(gl.VERTEX_SHADER)!, fragment = gl.createShader(gl.FRAGMENT_SHADER)!
@@ -133,9 +133,8 @@ function createRenderer(canvas: HTMLCanvasElement, info: VapInfo, materials: Rea
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
     const vertices = new Float32Array(24)
     const geometry = (x: number, y: number, width: number, height: number): void => {
-      const [vx, vy, vw, vh] = viewport()
-      const left = (x - vx) / vw * 2 - 1, right = (x + width - vx) / vw * 2 - 1
-      const top = 1 - (y - vy) / vh * 2, bottom = 1 - (y + height - vy) / vh * 2
+      const left = x / info.width * 2 - 1, right = (x + width) / info.width * 2 - 1
+      const top = 1 - y / info.height * 2, bottom = 1 - (y + height) / info.height * 2
       vertices.set([left, bottom, 0, 1, right, bottom, 1, 1, left, top, 0, 0, left, top, 0, 0, right, bottom, 1, 1, right, top, 1, 0])
       gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW)
     }
@@ -198,8 +197,10 @@ function createRenderer(canvas: HTMLCanvasElement, info: VapInfo, materials: Rea
   } catch (error) { dispose(); throw error }
 }
 
-/** 仅在内存解码与缓存，结束后释放当前播放器的视频、Blob 与 GPU。 */
-async function playVap(host: HTMLElement, url: string, signal: AbortSignal, quality: AppConfig['giftAnimationQuality'], payload: DanmakuPayload): Promise<void> {
+type PublishGiftFrame = (frame: HTMLCanvasElement | null, thumbnail?: HTMLCanvasElement | null) => void
+
+/** 解码后的整幅画面供背景与卡内动画共用。 */
+async function playVap(url: string, signal: AbortSignal, quality: AppConfig['giftAnimationQuality'], payload: DanmakuPayload, publish: PublishGiftFrame): Promise<void> {
   const bytes = await loadVideo(url, signal)
   signal.throwIfAborted()
   const info = parseVapInfo(bytes)
@@ -208,13 +209,15 @@ async function playVap(host: HTMLElement, url: string, signal: AbortSignal, qual
   signal.throwIfAborted()
   const video = document.createElement('video')
   video.muted = true; video.playsInline = true; video.preload = 'auto'
-  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }))
   const canvas = document.createElement('canvas')
-  canvas.className = 'gift-effect-canvas'
-  canvas.dataset.format = info.fusion ? 'vapx' : 'vap'
-  canvas.setAttribute('aria-hidden', 'true')
+  const thumbnail = payload.giftKind === 'diamond' ? document.createElement('canvas') : canvas
+  thumbnail.className = 'gift-effect-canvas'
+  thumbnail.dataset.format = info.fusion ? 'vapx' : 'vap'
+  thumbnail.setAttribute('aria-hidden', 'true')
+  const thumbnailContext = thumbnail === canvas ? null : thumbnail.getContext('2d')
+  if (thumbnail !== canvas && !thumbnailContext) throw new Error('钻粉卡片动画绘制不可用')
   const limit = quality === 'low' ? 192 : quality === 'high' ? 640 : 384
-  const scale = Math.min(1, Math.max(96, host.clientWidth * devicePixelRatio) / info.width, limit / info.height)
+  const scale = Math.min(1, limit / Math.max(info.width, info.height))
   canvas.width = Math.max(1, Math.round(info.width * scale))
   canvas.height = Math.max(1, Math.round(info.height * scale))
   let renderer: ReturnType<typeof createRenderer> | undefined
@@ -249,13 +252,8 @@ async function playVap(host: HTMLElement, url: string, signal: AbortSignal, qual
       const expanded = unionAnimationBounds(content, bounds)
       content = expanded.map((value, i) => value + (bounds![i]! - value) * .15) as AnimationBounds
     }
-    if (content) {
-      const ratio = Math.min(limit / content[3], limit / content[2], devicePixelRatio * host.clientHeight / content[3])
-      const width = Math.max(1, Math.round(content[2] * ratio)), height = Math.max(1, Math.round(content[3] * ratio))
-      if (canvas.width !== width) canvas.width = width
-      if (canvas.height !== height) canvas.height = height
-    }
   }
+  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }))
   try {
     await new Promise<void>((resolve, reject) => {
       const abort = (): void => reject(signal.reason)
@@ -267,9 +265,7 @@ async function playVap(host: HTMLElement, url: string, signal: AbortSignal, qual
     signal.throwIfAborted()
     if (video.videoWidth !== info.videoWidth || video.videoHeight !== info.videoHeight ||
         !Number.isFinite(video.duration) || video.duration <= 0 || video.duration > MAX_GIFT_VIDEO_SECONDS) throw new Error('礼物视频与透明信息不匹配')
-    measure()
-    renderer = createRenderer(canvas, info, materials, () => content || [0, 0, info.width, info.height])
-    host.appendChild(canvas)
+    renderer = createRenderer(canvas, info, materials)
     await new Promise<void>((resolve, reject) => {
       const abort = (): void => reject(signal.reason)
       const finish = (): void => { signal.removeEventListener('abort', abort); resolve() }
@@ -282,7 +278,17 @@ async function playVap(host: HTMLElement, url: string, signal: AbortSignal, qual
           if (video.readyState >= 2) {
             measure()
             renderer!.draw(video, metadata?.mediaTime ?? video.currentTime)
-            host.parentElement?.classList.add('is-playing')
+            if (thumbnailContext) {
+              const [x, y, width, height] = content || [0, 0, info.width, info.height]
+              const scaleX = canvas.width / info.width, scaleY = canvas.height / info.height
+              const factor = Math.min(scale, Math.max(96, 64 * devicePixelRatio) / Math.max(width, height))
+              const w = Math.max(1, Math.round(width * factor)), h = Math.max(1, Math.round(height * factor))
+              if (thumbnail.width !== w) thumbnail.width = w
+              if (thumbnail.height !== h) thumbnail.height = h
+              thumbnailContext.clearRect(0, 0, w, h)
+              thumbnailContext.drawImage(canvas, x * scaleX, y * scaleY, width * scaleX, height * scaleY, 0, 0, w, h)
+            }
+            publish(canvas, thumbnail)
           }
           frameIsVideo = 'requestVideoFrameCallback' in video
           frame = frameIsVideo ? video.requestVideoFrameCallback(draw) : requestAnimationFrame(draw)
@@ -291,43 +297,99 @@ async function playVap(host: HTMLElement, url: string, signal: AbortSignal, qual
       void video.play().then(() => draw(), error => { signal.removeEventListener('abort', abort); reject(error) })
     })
   } finally {
+    publish(null)
     video.onloadeddata = null; video.onerror = null; video.onended = null
     if (frameIsVideo) video.cancelVideoFrameCallback(frame)
     else cancelAnimationFrame(frame)
     video.pause(); video.removeAttribute('src'); video.load()
     URL.revokeObjectURL(blobUrl)
     renderer?.dispose()
-    canvas.remove()
+    canvas.width = canvas.height = 1
+    thumbnail.width = thumbnail.height = 1
     sampler.width = sampler.height = 1
-    host.parentElement?.classList.remove('is-playing')
   }
 }
 
-interface GiftEffectEntry { element: HTMLElement; payload: DanmakuPayload; ready: boolean }
+interface GiftEffectEntry {
+  element: HTMLElement | null
+  host?: HTMLElement
+  key?: object
+  payload: DanmakuPayload
+  ready: boolean
+}
 
-/** 同时至多一个效果；同一卡片不因补价、连击或切换画质重复播放。 */
+interface ActiveGiftEffect {
+  key: object
+  identity: string
+  preferences: string
+  controller: AbortController
+  element: HTMLElement | null
+  host: HTMLElement | null
+  frame: HTMLCanvasElement | null
+  thumbnail: HTMLCanvasElement | null
+}
+
+/** 同时至多一个效果；同一礼物不会因补价、连击或切换画质重复播放。 */
 export class OfficialGiftEffects {
-  private attempted = new WeakMap<HTMLElement, Set<string>>()
-  private active: { element: HTMLElement; host: HTMLElement; controller: AbortController; preferences: string; identity: string } | null = null
+  private attempted = new WeakMap<object, Set<string>>()
+  private active: ActiveGiftEffect | null = null
+
+  get frame(): HTMLCanvasElement | null { return this.active?.frame ?? null }
+
+  private attachThumbnail(effect: ActiveGiftEffect): void {
+    if (!effect.host || !effect.thumbnail) return
+    effect.host.appendChild(effect.thumbnail)
+    effect.host.parentElement?.classList.add('is-playing')
+  }
+
+  private updateTarget(effect: ActiveGiftEffect, element: HTMLElement | null, host: HTMLElement | null): void {
+    if (effect.element !== element) {
+      if (effect.element) delete effect.element.dataset.effectActive
+      if (element) element.dataset.effectActive = 'true'
+      effect.element = element
+    }
+    if (effect.host === host) return
+    effect.host?.parentElement?.classList.remove('is-playing')
+    effect.thumbnail?.remove()
+    effect.host = host
+    this.attachThumbnail(effect)
+  }
 
   update(entries: readonly GiftEffectEntry[], config: AppConfig, motionAllowed: boolean): void {
-    const enabled = config.giftOfficialAnimation && motionAllowed
     const preferences = `${config.giftSvgaEnabled}:${config.giftAnimationQuality}`
-    const current = this.active && entries.find(entry => entry.element === this.active!.element && entry.ready)
-    if (this.active && (!enabled || document.hidden || !this.active.host.isConnected || this.active.element.querySelector('.gift-effect-host') !== this.active.host || this.active.preferences !== preferences || !current || giftEffectIdentity(current.payload, giftEffectSources(current.payload, config)[0]?.url || '') !== this.active.identity)) this.stop()
-    if (!enabled || this.active || document.hidden) return
+    if (!config.giftOfficialAnimation || !motionAllowed || document.hidden || (this.active && this.active.preferences !== preferences)) {
+      this.stop()
+      return
+    }
+    const active = this.active
+    if (active) {
+      if (active.controller.signal.aborted) return
+      const current = entries.find(entry => entry.ready && (entry.key ?? entry.element) === active.key &&
+        giftEffectIdentity(entry.payload, giftEffectSources(entry.payload, config)[0]?.url || '') === active.identity)
+      this.updateTarget(active, current?.element ?? null, current?.host ?? current?.element?.querySelector<HTMLElement>('.gift-effect-host') ?? null)
+      return
+    }
     for (const entry of entries) {
+      const key = entry.key ?? entry.element
+      if (!key || !entry.ready) continue
       const sources = giftEffectSources(entry.payload, config)
-      const host = entry.element.querySelector<HTMLElement>('.gift-effect-host')
-      if (!entry.ready || !sources.length || !host) continue
+      if (!sources.length) continue
       const identity = giftEffectIdentity(entry.payload, sources[0]!.url)
-      const played = this.attempted.get(entry.element) || new Set<string>()
+      const played = this.attempted.get(key) || new Set<string>()
       if (played.has(identity)) continue
-      played.add(identity); this.attempted.set(entry.element, played)
+      played.add(identity); this.attempted.set(key, played)
       const controller = new AbortController()
-      const active = { element: entry.element, host, controller, preferences, identity }
-      this.active = active
-      entry.element.dataset.effectActive = 'true'
+      const effect: ActiveGiftEffect = { key, identity, preferences, controller, element: null, host: null, frame: null, thumbnail: null }
+      this.active = effect
+      this.updateTarget(effect, entry.element, entry.host ?? entry.element?.querySelector<HTMLElement>('.gift-effect-host') ?? null)
+      const publish: PublishGiftFrame = (frame, thumbnail = frame) => {
+        if ((frame && controller.signal.aborted) || (effect.frame === frame && effect.thumbnail === thumbnail)) return
+        effect.frame = frame
+        effect.thumbnail?.remove()
+        effect.thumbnail = thumbnail
+        if (thumbnail) this.attachThumbnail(effect)
+        else effect.host?.parentElement?.classList.remove('is-playing')
+      }
       const timer = setTimeout(() => controller.abort(), 35_000)
       void (async () => {
         for (const source of sources) {
@@ -336,16 +398,26 @@ export class OfficialGiftEffects {
             if (source.format === 'svga') {
               const { playSvga } = await import('./svgaEffects')
               controller.signal.throwIfAborted()
-              await playSvga(host, source.url, controller.signal, config.giftAnimationQuality)
-            } else await playVap(host, source.url, controller.signal, config.giftAnimationQuality, entry.payload)
+              await playSvga(source.url, controller.signal, config.giftAnimationQuality, publish)
+            } else await playVap(source.url, controller.signal, config.giftAnimationQuality, entry.payload, publish)
             break
           } catch { /* 降级至同一效果的可用素材，全部失败时保留礼物图。 */ }
         }
-      })().finally(() => { clearTimeout(timer); delete entry.element.dataset.effectActive; if (this.active === active) this.active = null })
+      })().finally(() => {
+        clearTimeout(timer)
+        this.updateTarget(effect, null, null)
+        if (this.active === effect) this.active = null
+      })
       break
     }
   }
 
-  stop(): void { this.active?.controller.abort() }
+  stop(): void {
+    const effect = this.active
+    if (!effect) return
+    effect.frame = null
+    this.updateTarget(effect, null, null)
+    effect.controller.abort()
+  }
   clear(): void { this.stop(); this.attempted = new WeakMap() }
 }
